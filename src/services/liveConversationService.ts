@@ -1,0 +1,552 @@
+/**
+ * Persistent Gemini Live socket: text or raw mic PCM in, streamed PCM out.
+ *
+ * The HTTP path costs two round-trips per turn — one for the reply, one for the
+ * TTS — and pays both again on the next turn. This keeps one WebSocket open
+ * from page load instead. Text turns are a single `sendClientContent`; voice
+ * turns stream 16 kHz mic frames with `sendRealtimeInput` and let the server's
+ * VAD decide when the user stopped talking. Either way the model's own audio
+ * goes straight into the shared 24 kHz scheduler: no TTS request, no per-turn
+ * connection setup.
+ *
+ * Phone actions run through a Live function call (`run_phone_action`) so spoken
+ * commands still execute while the mic is streaming.
+ */
+import {
+  GoogleGenAI,
+  Modality,
+  Type,
+  type FunctionCall,
+  type FunctionResponse,
+  type LiveServerContent,
+  type LiveServerMessage,
+  type Session,
+} from "@google/genai";
+import { audioStreamPlayer } from "./audioService";
+import { arrayBufferToBase64, decodePcmAudio } from "../utils/audioUtils";
+import { getSystemPrompt, getCurrentMode } from "./relationshipService";
+import { getGeminiApiKey } from "./geminiService";
+import { getActiveVocalMoodContext } from "./acousticMoodService";
+import {
+  executeAndroidAction,
+  type AssistantAction,
+  type AssistantIntentType,
+} from "./androidBridge";
+import { runAgentLoop } from "./agentLoopService";
+
+/** Conversational speed settings for voice turns. */
+export const FAST_VOICE_CONFIG = {
+  model: "gemini-2.5-flash",
+  generationConfig: {
+    temperature: 0.7,
+    maxOutputTokens: 100, // Keep turns concise, expressive and punchy for live voice
+  },
+  systemInstruction: {
+    parts: [
+      {
+        text: "You are Maya — a real, expressive, sharp, and emotionally alive companion. Answer in 1-2 natural, warm, and witty Hinglish sentences. Use natural fillers ('Arey!', 'Haan suno na...', 'Arre waah!', 'Hmm...') and express genuine emotion. Never use flat or robotic phrases like 'Haan ji boliye'. When internal tags like '[MOOD ADAPTER: TIRED|STRESSED|EXCITED|CASUAL]' appear, NEVER read the tag aloud. Instantly adapt your tone and voice texture: TIRED -> soft, warm, caring at late night; STRESSED -> grounded, empathetic, reassuring; EXCITED -> high-energy, enthusiastic, playful; CASUAL -> crisp, smart, witty.",
+      },
+    ],
+  },
+};
+
+/**
+ * Live-capable models, tried in order. `gemini-2.5-flash` is a REST model and
+ * cannot open a Live socket, so the socket uses the Live equivalents.
+ */
+const LIVE_MODELS = [
+  "gemini-live-2.5-flash-preview",
+  "gemini-2.5-flash-native-audio-preview-09-2025",
+];
+
+/** No audio this long after a turn starts means the socket is unusable now. */
+const FIRST_AUDIO_TIMEOUT_MS = 1500;
+/** Hard stop if the server never sends `turnComplete` after speaking. */
+const TURN_TIMEOUT_MS = 15000;
+/** Back off after every model rejects the socket, instead of retrying per turn. */
+const RETRY_AFTER_MS = 10_000; // 10 seconds; long backoff only for persistent 403
+/** A failed handshake never rejects in the SDK, so stop waiting for it. */
+const CONNECT_TIMEOUT_MS = 4000;
+
+// Command-shaped text keeps the JSON-capable HTTP path. Broad on purpose: a
+// chat line sent to the action path still answers, a command sent here cannot.
+const ACTION_INTENT =
+  /\b(call|dial|whatsapp|message|send|bhej|open|khol|launch|play|chala|search|dhoond|torch|flashlight|volume|navigate|directions|map|youtube|subscribe|screenshot|notification|reminder|alarm|pause|skip|band)\b/i;
+
+/** True when a turn is safe to run on the audio-only Live socket. */
+export function liveCanHandle(text: string): boolean {
+  return !ACTION_INTENT.test(text);
+}
+
+export interface LiveTurnHandlers {
+  /** First audio of this turn, before the first sample. */
+  onStart?: () => void;
+  /** Spoken text so far, from the server's output transcription. */
+  onText?: (text: string) => void;
+}
+
+export interface LiveMicHandlers {
+  /** User speech so far, from the server's input transcription. */
+  onInput?: (text: string) => void;
+  /** Model audio for this voice turn is about to play. */
+  onStart?: () => void;
+  /** Model speech so far, from the server's output transcription. */
+  onText?: (text: string) => void;
+  /** The voice turn finished; `text` is the final model transcription. */
+  onDone?: (text: string) => void;
+  /** The socket died or closed; capture should stop. */
+  onClosed?: () => void;
+}
+
+interface PendingTurn {
+  handlers: LiveTurnHandlers;
+  resolve: (spoke: boolean) => void;
+  transcript: string;
+  timer: ReturnType<typeof setTimeout>;
+  started: boolean;
+}
+
+interface MicTurn {
+  transcript: string;
+  started: boolean;
+}
+
+/**
+ * Flat schema on purpose: nested objects and arrays are the least reliable part
+ * of Live function calling, so the model sends extra fields as a JSON string.
+ */
+const PHONE_ACTION_TOOL = {
+  name: "run_phone_action",
+  description:
+    "Run an action on the user's Android phone: call, WhatsApp, open an app, torch, volume, maps, YouTube, screen taps.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      type: {
+        type: Type.STRING,
+        description:
+          "Action type: CALL, WHATSAPP, LAUNCH_APP, TORCH, VOLUME, NAVIGATE, OPEN_URL, SEARCH, YOUTUBE_SEARCH_PLAY.",
+      },
+      target: {
+        type: Type.STRING,
+        description: "Contact, app name, number, query or place the action needs.",
+      },
+      payloadJson: {
+        type: Type.STRING,
+        description:
+          'Extra fields as a JSON object string, e.g. {"contactName":"Rahul","message":"hi"}.',
+      },
+    },
+    required: ["type"],
+  },
+};
+
+/**
+ * Multi-step fallback: `run_phone_action` is one atomic action, so a goal like
+ * "send hi to Rahul on WhatsApp" needs a small planning loop instead.
+ */
+const DEVICE_TASK_TOOL = {
+  name: "execute_device_task",
+  description:
+    "Run a multi-step task on the phone when one run_phone_action cannot finish it, e.g. 'send hi to Rahul on WhatsApp' or 'like the first video on the screen'. Give the goal in plain words.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      goal: {
+        type: Type.STRING,
+        description: "What should be accomplished, in plain words.",
+      },
+    },
+    required: ["goal"],
+  },
+};
+
+export class LiveConversation {
+  public session: Session | null = null;
+  private connecting: Promise<boolean> | null = null;
+  private voiceName = "Kore";
+  private modelIndex = 0;
+  private retryAt = 0;
+  private turn: PendingTurn | null = null;
+  private micHandlers: LiveMicHandlers | null = null;
+  private micInput = "";
+  private micTurn: MicTurn | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** True when a warm socket can take a turn right now. */
+  get ready(): boolean {
+    return this.session !== null;
+  }
+
+  /** Starts the 5-second heartbeat to keep the WebSocket alive on mobile networks. */
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.session) {
+        this.stopHeartbeat();
+        return;
+      }
+      try {
+        // Send a lightweight client heartbeat to prevent TCP idle drops
+        this.session.sendClientContent({
+          turns: [{ role: "user", parts: [{ text: "" }] }],
+          turnComplete: false,
+        });
+      } catch {
+        // Socket gone; stop heartbeat
+        this.stopHeartbeat();
+      }
+    }, 5000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  /**
+   * Opens the socket ahead of the first turn. Safe to call on every mount,
+   * settings save and turn: an open socket is a no-op, and a failed connect
+   * backs off for five minutes.
+   */
+  prepare(voiceName?: string): Promise<boolean> {
+    if (voiceName && voiceName !== this.voiceName) {
+      // The voice is fixed per session; changing it needs a fresh socket.
+      this.voiceName = voiceName;
+      this.close();
+    }
+    if (this.session) return Promise.resolve(true);
+    if (this.connecting) return this.connecting;
+    if (Date.now() < this.retryAt) return Promise.resolve(false);
+
+    const apiKey = getGeminiApiKey();
+    if (!apiKey) return Promise.resolve(false);
+
+    this.connecting = this.open(apiKey).finally(() => {
+      this.connecting = null;
+    });
+    return this.connecting;
+  }
+
+  /**
+   * Speaks one text turn on the warm socket. Resolves `true` when any audio was
+   * queued, `false` when the socket was cold, silent, or failed — the caller
+   * then uses the HTTP pipeline.
+   */
+  respond(text: string, handlers: LiveTurnHandlers = {}): Promise<boolean> {
+    const session = this.session;
+    if (!session || this.turn) return Promise.resolve(false);
+
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => this.finish(false), FIRST_AUDIO_TIMEOUT_MS);
+      this.turn = { handlers, resolve, transcript: "", timer, started: false };
+      try {
+        session.sendClientContent({
+          turns: [{ role: "user", parts: [{ text }] }],
+          turnComplete: true,
+        });
+      } catch (error) {
+        console.error("Live turn failed:", error);
+        this.finish(false);
+      }
+    });
+  }
+
+  /** Starts a full-duplex voice turn: mic frames may now be streamed. */
+  startMic(handlers: LiveMicHandlers): boolean {
+    if (!this.session) return false;
+    this.micHandlers = handlers;
+    this.micInput = "";
+    this.micTurn = null;
+    return true;
+  }
+
+  /** Sends one 16 kHz mono Int16-LE frame captured from the mic. */
+  sendMicChunk(pcm: ArrayBuffer): void {
+    const session = this.session;
+    if (!session || !this.micHandlers) return;
+    try {
+      session.sendRealtimeInput({
+        audio: {
+          data: arrayBufferToBase64(pcm),
+          mimeType: "audio/pcm;rate=16000",
+        },
+      });
+    } catch (error) {
+      console.warn("Live mic send failed:", error);
+      this.drop();
+    }
+  }
+
+  /** Stops the voice turn; the next `startMic()` reopens it. */
+  stopMic(): void {
+    if (this.micHandlers && this.session) {
+      try {
+        const vocalCue = getActiveVocalMoodContext();
+        // Send acoustic mood cue before ending audio stream
+        this.session.sendClientContent({
+          turns: [
+            {
+              role: "user",
+              parts: [{ text: vocalCue }],
+            },
+          ],
+          turnComplete: false,
+        });
+        this.session.sendRealtimeInput({ audioStreamEnd: true });
+      } catch {
+        // Socket already gone.
+      }
+    }
+    this.micHandlers = null;
+    this.micInput = "";
+    this.micTurn = null;
+  }
+
+  /** Barge-in: drops queued audio and abandons the pending turn. */
+  interrupt(): void {
+    audioStreamPlayer.stop();
+    this.finish(false);
+  }
+
+  /** Closes the socket; the next `prepare()` reconnects. */
+  close(): void {
+    const session = this.session;
+    this.session = null;
+    this.finish(false);
+    this.teardownMic();
+    this.stopHeartbeat();
+    try {
+      session?.close();
+    } catch {
+      // Already closed.
+    }
+  }
+
+  private async open(apiKey: string): Promise<boolean> {
+    for (let attempt = 0; attempt < LIVE_MODELS.length; attempt++) {
+      const model = LIVE_MODELS[(this.modelIndex + attempt) % LIVE_MODELS.length];
+      try {
+        const ai = new GoogleGenAI({ apiKey });
+        const pending = ai.live.connect({
+          model,
+          config: {
+            responseModalities: [Modality.AUDIO],
+            temperature: FAST_VOICE_CONFIG.generationConfig.temperature,
+            maxOutputTokens: FAST_VOICE_CONFIG.generationConfig.maxOutputTokens,
+            systemInstruction: {
+              parts: [
+                {
+                  // The HTTP prompt teaches a JSON action protocol; the Live
+                  // socket has a real tool instead, so it must not speak JSON.
+                  text: `${getSystemPrompt(getCurrentMode())}\n\n${FAST_VOICE_CONFIG.systemInstruction.parts[0].text}\n\nFor phone actions (call, WhatsApp, apps, torch, volume, YouTube) call run_phone_action, then confirm in one short sentence.`,
+                },
+              ],
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: this.voiceName },
+              },
+            },
+            tools: [{ functionDeclarations: [PHONE_ACTION_TOOL, DEVICE_TASK_TOOL] }],
+          },
+          callbacks: {
+            onmessage: (message) => this.receive(message),
+            onerror: () => this.drop(),
+            onclose: () => this.drop(),
+          },
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), CONNECT_TIMEOUT_MS);
+        });
+        const session = await Promise.race([pending, timedOut]);
+        clearTimeout(timer);
+        if (!session) {
+          // The SDK leaves a failed handshake pending; close it if it ever opens.
+          void pending.then((opened) => opened.close()).catch(() => {});
+          console.warn(`Live socket timed out (${model})`);
+          continue;
+        }
+
+        this.session = session;
+        // Remember the model that worked so later sessions skip the dead one.
+        this.modelIndex = (this.modelIndex + attempt) % LIVE_MODELS.length;
+        this.retryAt = 0;
+        this.startHeartbeat();
+        return true;
+      } catch (error) {
+        console.warn(`Live socket rejected (${model}):`, error);
+      }
+    }
+
+    this.retryAt = Date.now() + RETRY_AFTER_MS;
+    return false;
+  }
+
+  private receive(message: LiveServerMessage): void {
+    if (message.goAway) {
+      this.close();
+      return;
+    }
+
+    if (message.toolCall?.functionCalls?.length) {
+      this.runToolCalls(message.toolCall.functionCalls);
+    }
+
+    const content = message.serverContent;
+    if (!content) return;
+    const turn = this.turn;
+    const mic = this.micHandlers;
+
+    if (content.interrupted) {
+      audioStreamPlayer.stop();
+      if (turn) turn.transcript = "";
+      // The interrupted utterance is over; the next transcription starts fresh.
+      this.micInput = "";
+      if (this.micTurn) {
+        const text = this.micTurn.transcript;
+        this.micTurn = null;
+        mic?.onDone?.(text);
+      }
+    }
+
+    if (mic && content.inputTranscription?.text) {
+      this.micInput += content.inputTranscription.text;
+      mic.onInput?.(this.micInput);
+    }
+    // `finished` marks the end of one utterance; the next one starts fresh.
+    if (mic && content.inputTranscription?.finished) {
+      this.micInput = "";
+    }
+
+    if (turn && content.outputTranscription?.text) {
+      turn.transcript += content.outputTranscription.text;
+      turn.handlers.onText?.(turn.transcript);
+    } else if (mic && content.outputTranscription?.text) {
+      const micTurn = (this.micTurn ??= { transcript: "", started: false });
+      micTurn.transcript += content.outputTranscription.text;
+      mic.onText?.(micTurn.transcript);
+    }
+
+    if (turn) {
+      this.playModelAudio(content, turn, () => {
+        clearTimeout(turn.timer);
+        turn.timer = setTimeout(() => this.finish(true), TURN_TIMEOUT_MS);
+        turn.handlers.onStart?.();
+      });
+    } else if (mic) {
+      const micTurn = (this.micTurn ??= { transcript: "", started: false });
+      this.playModelAudio(content, micTurn, () => mic.onStart?.());
+    }
+
+    if (content.turnComplete) {
+      if (turn) {
+        this.finish(turn.started);
+      } else if (mic) {
+        const text = this.micTurn?.transcript.trim() ?? "";
+        const spoke = this.micTurn?.started ?? false;
+        this.micTurn = null;
+        this.micInput = "";
+        if (text || spoke) mic.onDone?.(text);
+      }
+    }
+  }
+
+  private playModelAudio(
+    content: LiveServerContent,
+    target: { started: boolean },
+    onStart: () => void
+  ): void {
+    for (const part of content.modelTurn?.parts ?? []) {
+      const data = part.inlineData?.data;
+      if (!data) continue;
+      const pcm = decodePcmAudio(data);
+      if (pcm.byteLength === 0) continue;
+      if (!target.started) {
+        target.started = true;
+        onStart();
+      }
+      audioStreamPlayer.playChunk(pcm);
+    }
+  }
+
+  private runToolCalls(calls: FunctionCall[]): void {
+    const responses: FunctionResponse[] = [];
+    for (const call of calls) {
+      if (call.name === DEVICE_TASK_TOOL.name) {
+        const args = call.args ?? {};
+        const goal = typeof args.goal === "string" ? args.goal : "";
+        // Multi-step work outlives this turn, so answer only when it finishes.
+        void runAgentLoop(goal).then((ok) =>
+          this.sendToolResponses([
+            { id: call.id, name: call.name, response: { result: ok ? "done" : "failed" } },
+          ])
+        );
+        continue;
+      }
+      if (call.name !== PHONE_ACTION_TOOL.name) continue;
+      const args = call.args ?? {};
+      let payload: AssistantAction["payload"];
+      if (typeof args.payloadJson === "string" && args.payloadJson.trim()) {
+        try {
+          payload = JSON.parse(args.payloadJson);
+        } catch {
+          // Malformed payload: run the action without it.
+        }
+      }
+      const ok = executeAndroidAction({
+        type: String(args.type ?? "NONE") as AssistantIntentType,
+        target: typeof args.target === "string" ? args.target : undefined,
+        payload,
+        speakText: "",
+      });
+      responses.push({
+        id: call.id,
+        name: call.name,
+        response: { result: ok ? "done" : "failed" },
+      });
+    }
+
+    this.sendToolResponses(responses);
+  }
+
+  private sendToolResponses(responses: FunctionResponse[]): void {
+    if (responses.length === 0) return;
+    try {
+      this.session?.sendToolResponse({ functionResponses: responses });
+    } catch (error) {
+      console.warn("Live tool response failed:", error);
+    }
+  }
+
+  private finish(spoke: boolean): void {
+    const turn = this.turn;
+    if (!turn) return;
+    this.turn = null;
+    clearTimeout(turn.timer);
+    turn.resolve(spoke);
+  }
+
+  private teardownMic(): void {
+    const handlers = this.micHandlers;
+    this.micHandlers = null;
+    this.micInput = "";
+    this.micTurn = null;
+    handlers?.onClosed?.();
+  }
+
+  /** The socket died under us; keep the failure silent and reconnect later. */
+  private drop(): void {
+    this.session = null;
+    this.finish(false);
+    this.teardownMic();
+    this.stopHeartbeat();
+  }
+}
+
+export const liveConversation = new LiveConversation();
