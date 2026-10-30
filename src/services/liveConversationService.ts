@@ -214,7 +214,7 @@ export class LiveConversation {
   /**
    * Opens the socket ahead of the first turn. Safe to call on every mount,
    * settings save and turn: an open socket is a no-op, and a failed connect
-   * backs off for five minutes.
+   * backs off for ten seconds (RETRY_AFTER_MS).
    */
   prepare(voiceName?: string): Promise<boolean> {
     if (voiceName && voiceName !== this.voiceName) {
