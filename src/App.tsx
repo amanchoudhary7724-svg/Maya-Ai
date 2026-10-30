@@ -10,8 +10,6 @@ import {
 } from "lucide-react";
 import {
   TalkingAvatar,
-  type CharacterPhase,
-  type CharacterSize,
 } from "./components/TalkingAvatar";
 import { ControlDock } from "./components/ControlDock";
 import PermissionSetupModal from "./components/PermissionSetupModal";
@@ -46,7 +44,6 @@ import {
   type RelationshipMode,
   type ReplyLanguage,
 } from "./services/relationshipService";
-import { mutateTheme } from "./services/selfModificationService";
 import { getMemories, deleteMemory, clearAllMemories, detectAndSaveMemories } from "./services/memoryService";
 import { stopSpokenAudio, unlockAudioPlayback } from "./utils/audioUtils";
 import { geminiPlayer } from "./services/geminiAudioPlayer";
@@ -169,21 +166,6 @@ const GEMINI_KEY_STORAGE = "maya_gemini_api_key";
 const VOICE_API_KEY_STORAGE = "maya_voice_api_key";
 const NVIDIA_KEY_STORAGE = "maya_nvidia_api_key";
 const VOICE_STORAGE = "maya_selected_voice";
-const CHARACTER_SIZE_STORAGE = "maya_character_size";
-const ANIMATION_STORAGE = "maya_animation_enabled";
-const APPEARANCE_STORAGE = "maya_appearance";
-
-type AppearanceId = "cyan" | "violet" | "emerald" | "rose";
-
-const APPEARANCES: Record<
-  AppearanceId,
-  { label: string; accent: string; bg: string }
-> = {
-  cyan: { label: "Cyan", accent: "#22d3ee", bg: "#020b12" },
-  violet: { label: "Violet", accent: "#a78bfa", bg: "#0b0716" },
-  emerald: { label: "Emerald", accent: "#34d399", bg: "#04120f" },
-  rose: { label: "Rose", accent: "#fb7185", bg: "#140711" },
-};
 
 const REPLY_LANGUAGES: Array<{ id: ReplyLanguage; label: string }> = [
   { id: "auto", label: "Auto (match me)" },
@@ -220,18 +202,6 @@ function readVoiceOption(): VoiceOption {
   const saved = readStored(VOICE_STORAGE);
   const match = VOICE_OPTIONS.find((option) => option.id === saved);
   return match ? match.id : "natural";
-}
-
-function readCharacterSize(): CharacterSize {
-  const saved = readStored(CHARACTER_SIZE_STORAGE);
-  return saved === "compact" || saved === "medium" ? saved : "large";
-}
-
-function readAppearance(): AppearanceId {
-  const saved = readStored(APPEARANCE_STORAGE);
-  return saved === "violet" || saved === "emerald" || saved === "rose"
-    ? saved
-    : "cyan";
 }
 
 /** Gemini prebuilt voice names. */
