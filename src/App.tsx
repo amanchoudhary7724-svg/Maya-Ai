@@ -54,7 +54,6 @@ import {
   liveConversation,
 } from "./services/liveConversationService";
 import { micStream } from "./services/micStreamService";
-import { startLivePCMStreaming, stopLiveConversation } from "./services/livePCMStream";
 import { initWakeWordAndVADEngine } from "./services/nativeMicListener";
 import {
   isNativeAndroid,
@@ -1692,7 +1691,6 @@ export default function App() {
   const handleMic = useCallback(() => {
     if (duplexRef.current) {
       hotModeRef.current = false;
-      stopLiveConversation();
       stopDuplex();
       clearHotFollowUpWindow();
       resumeWakeWordListening();
@@ -1772,29 +1770,6 @@ export default function App() {
     },
     [showToast]
   );
-
-  // App start hote hi mic auto-activate karne ki koshish karein
-  useEffect(() => {
-    let isMounted = true;
-
-    const initAlwaysOnVoice = async () => {
-      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-        return;
-      }
-      try {
-        console.log("[Maya] Initializing Always-On Voice...");
-        await startLivePCMStreaming();
-      } catch (err) {
-        console.warn("[Maya] Mic auto-start waiting for user interaction or permissions:", err);
-      }
-    };
-
-    void initAlwaysOnVoice();
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
 
   useEffect(() => {
     return () => {
