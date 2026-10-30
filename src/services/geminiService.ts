@@ -7,7 +7,7 @@ import {
   registerVoiceMacro,
   resetModifications,
 } from "./selfModificationService";
-import { legacyChatWithFailover, type ChatTurnOptions } from "./aiRouter";
+import { legacyChatWithFailover, isGeminiQuotaError, type ChatTurnOptions } from "./aiRouter";
 import { decodePcmAudio } from "../utils/audioUtils";
 
 export interface ChatHistoryMessage {
@@ -69,18 +69,6 @@ export const PHONE_AGENT_TOOLS = [
     },
   },
 ];
-
-/**
- * SessionManager and its resetMayaSession/getMayaResponse helpers were
- * removed as dead code: `mayaSession.getSession` had no callers since the
- * chat path moved to aiRouter (getMayaResponseStream).
- */
-export function isGeminiQuotaError(error: any): boolean {
-  const code = error?.error?.code ?? error?.code;
-  const status = error?.error?.status ?? error?.status;
-  const raw = String(error?.error?.message ?? error?.message ?? error ?? "");
-  return code === 429 || status === "RESOURCE_EXHAUSTED" || /RESOURCE_EXHAUSTED|quota/i.test(raw);
-}
 
 export function describeChatError(error: any): string {
   const errMsg = (error?.message || String(error || "")).slice(0, 120);
