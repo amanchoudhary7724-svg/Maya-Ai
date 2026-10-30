@@ -118,14 +118,14 @@ interface MicTurn {
 const PHONE_ACTION_TOOL = {
   name: "run_phone_action",
   description:
-    "Run an action on the user's Android phone: call, WhatsApp, open an app, torch, volume, maps, YouTube, screen taps.",
+    "Run an action on the user's Android phone: call, WhatsApp, open an app, torch, volume, maps, YouTube, screen taps, or build a website.",
   parameters: {
     type: Type.OBJECT,
     properties: {
       type: {
         type: Type.STRING,
         description:
-          "Action type: CALL, WHATSAPP, LAUNCH_APP, TORCH, VOLUME, NAVIGATE, OPEN_URL, SEARCH, YOUTUBE_SEARCH_PLAY.",
+          "Action type: CALL, WHATSAPP, LAUNCH_APP, TORCH, VOLUME, NAVIGATE, OPEN_URL, SEARCH, YOUTUBE_SEARCH_PLAY, DEV_AGENT_BUILD_WEBSITE.",
       },
       target: {
         type: Type.STRING,
@@ -148,16 +148,20 @@ const PHONE_ACTION_TOOL = {
 const DEVICE_TASK_TOOL = {
   name: "execute_device_task",
   description:
-    "Run a multi-step task on the phone when one run_phone_action cannot finish it, e.g. 'send hi to Rahul on WhatsApp' or 'like the first video on the screen'. Give the goal in plain words.",
+    "Run an autonomous multi-step automation task on the phone when direct single actions cannot finish it (e.g. 'send hi to Rahul on WhatsApp', 'search and order on Zomato', 'change display settings', 'like the first video on the screen'). Provide the task or goal in plain words.",
   parameters: {
     type: Type.OBJECT,
     properties: {
+      task: {
+        type: Type.STRING,
+        description: "The complete natural language description of the goal to execute on device.",
+      },
       goal: {
         type: Type.STRING,
-        description: "What should be accomplished, in plain words.",
+        description: "Alias for task: what should be accomplished.",
       },
     },
-    required: ["goal"],
+    required: ["task"],
   },
 };
 
@@ -178,7 +182,7 @@ export class LiveConversation {
     return this.session !== null;
   }
 
-  /** Starts the 5-second heartbeat to keep the WebSocket alive on mobile networks. */
+  /** Starts the 10-second lightweight heartbeat to keep the WebSocket alive on mobile networks. */
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
@@ -187,16 +191,17 @@ export class LiveConversation {
         return;
       }
       try {
-        // Send a lightweight client heartbeat to prevent TCP idle drops
-        this.session.sendClientContent({
-          turns: [{ role: "user", parts: [{ text: "" }] }],
-          turnComplete: false,
+        // Safe silent keepalive: send empty pcm frame rather than an empty text turn that triggers hallucinated responses
+        this.session.sendRealtimeInput({
+          audio: {
+            data: "",
+            mimeType: "audio/pcm;rate=16000",
+          },
         });
       } catch {
-        // Socket gone; stop heartbeat
         this.stopHeartbeat();
       }
-    }, 5000);
+    }, 10000);
   }
 
   private stopHeartbeat(): void {
@@ -341,7 +346,7 @@ export class LiveConversation {
                 {
                   // The HTTP prompt teaches a JSON action protocol; the Live
                   // socket has a real tool instead, so it must not speak JSON.
-                  text: `${getSystemPrompt(getCurrentMode())}\n\n${FAST_VOICE_CONFIG.systemInstruction.parts[0].text}\n\nFor phone actions (call, WhatsApp, apps, torch, volume, YouTube) call run_phone_action, then confirm in one short sentence.`,
+                  text: `${getSystemPrompt(getCurrentMode())}\n\n${FAST_VOICE_CONFIG.systemInstruction.parts[0].text}\n\nFor direct actions (call, open app, torch, volume, media) call run_phone_action. For multi-step device automation tasks (e.g., 'send hi to Rahul on WhatsApp', 'search and do something in an app', complex UI workflows), call execute_device_task with the task/goal, then confirm naturally in one short sentence.`,
                 },
               ],
             },
@@ -395,7 +400,7 @@ export class LiveConversation {
     }
 
     if (message.toolCall?.functionCalls?.length) {
-      this.runToolCalls(message.toolCall.functionCalls);
+      void this.runToolCalls(message.toolCall.functionCalls);
     }
 
     const content = message.serverContent;
@@ -475,12 +480,16 @@ export class LiveConversation {
     }
   }
 
-  private runToolCalls(calls: FunctionCall[]): void {
+  private async runToolCalls(calls: FunctionCall[]): Promise<void> {
     const responses: FunctionResponse[] = [];
     for (const call of calls) {
       if (call.name === DEVICE_TASK_TOOL.name) {
         const args = call.args ?? {};
-        const goal = typeof args.goal === "string" ? args.goal : "";
+        const goal = typeof args.task === "string" && args.task.trim()
+          ? args.task
+          : typeof args.goal === "string"
+          ? args.goal
+          : "";
         // Multi-step work outlives this turn, so answer only when it finishes.
         void runAgentLoop(goal).then((ok) =>
           this.sendToolResponses([
@@ -499,11 +508,24 @@ export class LiveConversation {
           // Malformed payload: run the action without it.
         }
       }
-      const ok = executeAndroidAction({
+      // Live flattens extra fields into payloadJson; accept both shapes.
+      const extra = (
+        payload && typeof payload === "object" ? payload : {}
+      ) as Record<string, any>;
+      const ok = await executeAndroidAction({
         type: String(args.type ?? "NONE") as AssistantIntentType,
         target: typeof args.target === "string" ? args.target : undefined,
         payload,
         speakText: "",
+        x: (args.x ?? extra.x) as number | undefined,
+        y: (args.y ?? extra.y) as number | undefined,
+        direction: (args.direction ??
+          extra.direction) as AssistantAction["direction"],
+        action: (args.action ?? extra.action) as AssistantAction["action"],
+        enable: (args.enable ?? extra.enable) as boolean | undefined,
+        volumeAction: (args.volumeAction ??
+          extra.volumeAction) as AssistantAction["volumeAction"],
+        level: (args.level ?? extra.level) as number | undefined,
       });
       responses.push({
         id: call.id,

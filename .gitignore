@@ -1,0 +1,30 @@
+node_modules/
+build/
+dist/
+android/app/src/main/assets/public/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Reference-video recon scratch (frames + analysis scripts). Not shipped.
+video_analysis/
+
+# Vendored tooling repo (1.1 GB) and Android build tree
+tools/
+android/
+
+# Editor / tooling / scratch junk
+.idea/
+.vscode/
+.playwright-mcp/
+.claude/
+.planning/
+__pycache__/
+logcat_*.txt
+worst*.txt
+hole*.txt
+
+# Leftover tooling config (unused Firebase project, not part of the app)
+firebase-applet-config.json

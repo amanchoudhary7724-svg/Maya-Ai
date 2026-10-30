@@ -910,7 +910,7 @@ export async function clickInCurrentScreen(keywords: string[]): Promise<{ succes
 }
 
 // =========================================================================
-// Re-exports from agentLoop for convenience
+// Re-exports from agentLoop and agentLoopService for convenience
 // =========================================================================
 
 export { 
@@ -919,3 +919,6 @@ export {
   automateWhatsAppProfile,
   automateCreateAndUploadVideo
 } from "./agentLoop";
+
+export { runAgentLoop, executeDeviceTask } from "./agentLoopService";
+
