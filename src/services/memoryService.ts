@@ -55,19 +55,33 @@ const DEFAULT_MEMORIES: MemoryItem[] = [
   }
 ];
 
+// Parsed-once cache; localStorage is the source of truth, every writer
+// updates this alongside it so readers never re-parse per call.
+let memoriesCache: MemoryItem[] | null = null;
+
+function persistMemories(items: MemoryItem[]): MemoryItem[] {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  memoriesCache = items;
+  return items;
+}
+
 export function getMemories(): MemoryItem[] {
+  if (memoriesCache && memoriesCache.length > 0) return memoriesCache;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
+      memoriesCache = DEFAULT_MEMORIES;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_MEMORIES));
-      return DEFAULT_MEMORIES;
+      return memoriesCache;
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
+      memoriesCache = DEFAULT_MEMORIES;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_MEMORIES));
-      return DEFAULT_MEMORIES;
+      return memoriesCache;
     }
-    return parsed;
+    memoriesCache = parsed;
+    return memoriesCache;
   } catch (e) {
     console.error("Failed to load memories from localStorage", e);
     return DEFAULT_MEMORIES;
@@ -100,8 +114,7 @@ export function saveMemory(
     source
   };
 
-  const updated = [newItem, ...current];
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+  const updated = persistMemories([newItem, ...current]);
   window.dispatchEvent(new CustomEvent("maya-memory-updated", { detail: newItem }));
   return newItem;
 }
@@ -110,7 +123,7 @@ export function deleteMemory(id: string): boolean {
   const current = getMemories();
   const filtered = current.filter((m) => m.id !== id);
   if (filtered.length !== current.length) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+    persistMemories(filtered);
     window.dispatchEvent(new CustomEvent("maya-memory-updated"));
     return true;
   }
@@ -122,7 +135,7 @@ export function updateMemory(id: string, updatedFact: string): boolean {
   const index = current.findIndex((m) => m.id === id);
   if (index >= 0) {
     current[index].fact = updatedFact.trim();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+    persistMemories([...current]);
     window.dispatchEvent(new CustomEvent("maya-memory-updated"));
     return true;
   }
@@ -131,9 +144,9 @@ export function updateMemory(id: string, updatedFact: string): boolean {
 
 export function clearAllMemories(resetDefaults: boolean = true): void {
   if (resetDefaults) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_MEMORIES));
+    persistMemories([...DEFAULT_MEMORIES]);
   } else {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    persistMemories([]);
   }
   window.dispatchEvent(new CustomEvent("maya-memory-updated"));
 }
