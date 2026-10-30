@@ -165,6 +165,7 @@ const GEMINI_KEY_STORAGE = "maya_gemini_api_key";
 const VOICE_API_KEY_STORAGE = "maya_voice_api_key";
 const NVIDIA_KEY_STORAGE = "maya_nvidia_api_key";
 const VOICE_STORAGE = "maya_selected_voice";
+const DELAY_TASKS_STORAGE = "maya_delay_tasks";
 
 const REPLY_LANGUAGES: Array<{ id: ReplyLanguage; label: string }> = [
   { id: "auto", label: "Auto (match me)" },
@@ -201,6 +202,25 @@ function readVoiceOption(): VoiceOption {
   const saved = readStored(VOICE_STORAGE);
   const match = VOICE_OPTIONS.find((option) => option.id === saved);
   return match ? match.id : "natural";
+}
+
+function readDelayTasks(): Array<{ id: string; text: string; time: string }> {
+  try {
+    const parsed = JSON.parse(readStored(DELAY_TASKS_STORAGE) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Next local time matching "HH:MM"; if it already passed today, tomorrow. */
+function nextOccurrence(time: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!match) return null;
+  const next = new Date();
+  next.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+  return next.getTime();
 }
 
 /** Gemini prebuilt voice names. */
@@ -815,7 +835,7 @@ export default function App() {
   const [showMemory, setShowMemory] = useState(false);
   const [delayTaskText, setDelayTaskText] = useState("");
   const [delayTaskTime, setDelayTaskTime] = useState("");
-  const [delayedTasks, setDelayedTasks] = useState<Array<{id: string; text: string; time: string}>>([]);
+  const [delayedTasks, setDelayedTasks] = useState<Array<{id: string; text: string; time: string}>>(() => readDelayTasks());
   const [showPermissionSetup, setShowPermissionSetup] = useState(false);
 
   useEffect(() => {
@@ -872,6 +892,31 @@ export default function App() {
   const phaseRef = useRef<CharacterVisualState>("idle");
   // True from the first audible TTS packet until the reply finishes.
   const [isSpeaking, setIsSpeaking] = useState(false);
+
+  // Delay Task: persist across reloads and fire when their time passes.
+  useEffect(() => {
+    writeStored(
+      DELAY_TASKS_STORAGE,
+      delayedTasks.length ? JSON.stringify(delayedTasks) : ""
+    );
+  }, [delayedTasks]);
+
+  useEffect(() => {
+    const timers = delayedTasks.map((task) => {
+      const at = nextOccurrence(task.time);
+      if (at === null) return null;
+      return window.setTimeout(() => {
+        // shortcut: fires as toast + removal only; speaking mid-turn would
+        // collide with live TTS, so upgrade to a queued speak() here if tasks
+        // ever need to talk back.
+        setDelayedTasks((prev) => prev.filter((x) => x.id !== task.id));
+        showToast(`Delay task due: ${task.text}`);
+      }, at - Date.now());
+    });
+    return () => {
+      for (const timer of timers) if (timer !== null) clearTimeout(timer);
+    };
+  }, [delayedTasks, showToast]);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState("");
