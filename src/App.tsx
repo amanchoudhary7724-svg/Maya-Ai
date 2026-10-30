@@ -30,7 +30,6 @@ import {
   getGeminiApiKey,
   getMayaResponseStream,
   getTtsFailure,
-  resetMayaSession,
   streamMayaAudio,
   type ChatHistoryMessage,
 } from "./services/geminiService";
@@ -894,7 +893,6 @@ export default function App() {
   const changeReplyLanguage = useCallback((language: ReplyLanguage) => {
     setReplyLanguageState(language);
     setReplyLanguage(language);
-    resetMayaSession();
   }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -945,7 +943,6 @@ export default function App() {
   useEffect(() => {
     if (getCurrentMode() !== mode) {
       setCurrentMode(mode);
-      resetMayaSession();
     }
   }, [mode]);
 
@@ -1790,7 +1787,6 @@ export default function App() {
       writeStored(VOICE_STORAGE, payload.voice);
       setCurrentMode(payload.mode);
       setCurrentPersona(payload.persona);
-      resetMayaSession();
       setMode(payload.mode);
       setVoice(payload.voice);
       setPersona(payload.persona);

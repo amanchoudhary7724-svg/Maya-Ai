@@ -1,5 +1,3 @@
-import { resetMayaSession } from "./geminiService";
-
 export type MemoryCategory = "personal" | "preferences" | "work" | "device" | "family" | "routine" | "notes";
 
 export interface MemoryItem {
@@ -104,7 +102,6 @@ export function saveMemory(
 
   const updated = [newItem, ...current];
   localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  resetMayaSession();
   window.dispatchEvent(new CustomEvent("maya-memory-updated", { detail: newItem }));
   return newItem;
 }
@@ -114,7 +111,6 @@ export function deleteMemory(id: string): boolean {
   const filtered = current.filter((m) => m.id !== id);
   if (filtered.length !== current.length) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
-    resetMayaSession();
     window.dispatchEvent(new CustomEvent("maya-memory-updated"));
     return true;
   }
@@ -127,7 +123,6 @@ export function updateMemory(id: string, updatedFact: string): boolean {
   if (index >= 0) {
     current[index].fact = updatedFact.trim();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
-    resetMayaSession();
     window.dispatchEvent(new CustomEvent("maya-memory-updated"));
     return true;
   }
@@ -140,7 +135,6 @@ export function clearAllMemories(resetDefaults: boolean = true): void {
   } else {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
   }
-  resetMayaSession();
   window.dispatchEvent(new CustomEvent("maya-memory-updated"));
 }
 

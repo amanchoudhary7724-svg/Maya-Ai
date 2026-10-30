@@ -1,5 +1,5 @@
-import { GoogleGenAI, ThinkingLevel, type ThinkingConfig, Type } from "@google/genai";
-import { getCurrentMode, getSystemPrompt, buildSystemInstruction, RelationshipMode } from "./relationshipService";
+import { GoogleGenAI, Type } from "@google/genai";
+import { getCurrentMode, RelationshipMode } from "./relationshipService";
 import {
   mutatePrompt,
   mutateTheme,
@@ -71,86 +71,10 @@ export const PHONE_AGENT_TOOLS = [
 ];
 
 /**
- * SessionManager owns one long-lived Gemini chat session. `reset()` tears it
- * down so context never leaks across conversations or user-initiated resets.
+ * SessionManager and its resetMayaSession/getMayaResponse helpers were
+ * removed as dead code: `mayaSession.getSession` had no callers since the
+ * chat path moved to aiRouter (getMayaResponseStream).
  */
-class SessionManager {
-  private session: any | null = null;
-  private sessionMode: RelationshipMode | null = null;
-
-  async getSession(history: ChatHistoryMessage[]): Promise<any> {
-    const mode = getCurrentMode();
-    // A cached chat keeps its original system instruction. Rebuild when the
-    // user picks another personality so the matching persona is injected.
-    if (this.session && this.sessionMode === mode) return this.session;
-
-    this.reset();
-
-    const apiKey = getGeminiApiKey();
-    if (!apiKey) {
-      throw new Error("Gemini API key is missing. Open Settings (⚙️) and add your key.");
-    }
-
-    const ai = new GoogleGenAI({ apiKey });
-    const recentHistory = history.slice(-20);
-    const formattedHistory: Array<{
-      role: string;
-      parts: Array<{ text: string }>;
-    }> = [];
-
-    let currentRole = "";
-    let currentText = "";
-
-    for (const msg of recentHistory) {
-      const role = msg.sender === "user" ? "user" : "model";
-      if (role === currentRole) {
-        currentText += "\n" + msg.text;
-      } else {
-        if (currentRole !== "") {
-          formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-        }
-        currentRole = role;
-        currentText = msg.text;
-      }
-    }
-
-    if (currentRole !== "") {
-      formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-    }
-
-    if (formattedHistory.length > 0 && formattedHistory[0].role !== "user") {
-      formattedHistory.shift();
-    }
-
-    this.session = ai.chats.create({
-      model: "gemini-3.5-flash-lite",
-      config: {
-        systemInstruction: buildSystemInstruction(mode),
-        thinkingConfig: NO_THINKING,
-        tools: [{ functionDeclarations: PHONE_AGENT_TOOLS }],
-      },
-      history: formattedHistory,
-    });
-    this.sessionMode = mode;
-
-    return this.session;
-  }
-
-  /** Drop the underlying Gemini session so the next turn starts fresh. */
-  reset(): void {
-    this.session = null;
-    this.sessionMode = null;
-  }
-}
-
-export const mayaSession = new SessionManager();
-export const NO_THINKING: ThinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
-
-/** Tear down the shared session explicitly (user reset, logout, sleep, etc.). */
-export function resetMayaSession(): void {
-  mayaSession.reset();
-}
-
 export function isGeminiQuotaError(error: any): boolean {
   const code = error?.error?.code ?? error?.code;
   const status = error?.error?.status ?? error?.status;
@@ -257,13 +181,6 @@ function orderedTtsModels(): string[] {
     preferred,
     ...TTS_MODELS.filter((model) => model !== preferred),
   ];
-}
-
-export async function getMayaResponse(
-  prompt: string,
-  history: ChatHistoryMessage[] = []
-): Promise<string> {
-  return legacyChatWithFailover({ prompt, history });
 }
 
 /** Executes a self_modify function call and returns the confirmation message. */

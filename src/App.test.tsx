@@ -12,7 +12,6 @@ import {
 import {
   getGeminiApiKey,
   getMayaResponseStream,
-  resetMayaSession,
   streamMayaAudio,
 } from "./services/geminiService";
 import { executeActionQueue } from "./services/androidBridge";
@@ -26,7 +25,6 @@ vi.mock("./services/geminiService", () => ({
   getGeminiApiKey: vi.fn(),
   getMayaResponseStream: vi.fn(),
   getTtsFailure: vi.fn(() => null),
-  resetMayaSession: vi.fn(),
   streamMayaAudio: vi.fn(),
 }));
 
@@ -115,7 +113,6 @@ describe("App stage", () => {
       value: false,
       configurable: true,
     });
-    vi.mocked(resetMayaSession).mockImplementation(() => {});
   });
 
   it("shows the character while speaking, and returns to idle after audio", async () => {

@@ -340,7 +340,7 @@ export async function streamWithFailover(
   return executeWithFailover(messages, tools, onDelta);
 }
 
-/** Type for the legacy getMayaResponse compatibility */
+/** Options for legacyChatWithFailover (flat prompt+history call shape) */
 export interface LegacyChatOptions extends ChatTurnOptions {
   prompt: string;
   history: Array<{ sender: "user" | "maya"; text: string }>;
