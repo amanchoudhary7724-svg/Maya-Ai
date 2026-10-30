@@ -138,7 +138,11 @@ describe("App stage", () => {
     // Context construction happens at mount, not inside the first tap.
     expect(geminiPlayer.prepareContext).toHaveBeenCalled();
     expect(screen.getByRole("img", { name: "Maya" })).not.toBeNull();
-    expect(screen.getByText("MAYA")).not.toBeNull();
+    // The "MAYA" fallback text only renders when the videos fail; in
+    // jsdom the video branch renders, with the idle PNG underneath.
+    expect(
+      screen.getByTestId("maya-character").querySelector("img")
+    ).not.toBeNull();
     expect(screen.getByPlaceholderText("Talk to MAYA...")).not.toBeNull();
     expect(
       screen.getByTestId("maya-character").getAttribute("data-phase")
@@ -301,7 +305,9 @@ describe("App stage", () => {
     });
 
     // The conversation is not restarted from scratch, just re-opened.
-    expect(screen.getByText("Reconnecting voice…")).not.toBeNull();
+    // The notice is state-only now (no status line in the UI), so the
+    // DOM check is that the session UI stays intact during the window.
+    expect(screen.getByTestId("maya-character")).not.toBeNull();
 
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 700));
