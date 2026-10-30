@@ -591,7 +591,8 @@ function SettingsModal({
               className={FIELD_CLASS}
             />
             <p className={HINT_CLASS}>
-              Stored on this device for premium neural voices.
+              Saved on this device. Reserved for a future voice provider;
+              not used yet.
             </p>
           </div>
 
@@ -613,7 +614,8 @@ function SettingsModal({
               className={FIELD_CLASS}
             />
             <p className={HINT_CLASS}>
-              Used for NVIDIA AI services and models.
+              Saved on this device. Reserved for future integration;
+              not used yet.
             </p>
           </div>
 
