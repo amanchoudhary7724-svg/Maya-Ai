@@ -281,7 +281,7 @@ describe("App stage", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 700));
     });
-    await waitFor(() => expect(liveConversation.prepare).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(liveConversation.prepare).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(liveConversation.startMic).toHaveBeenCalledTimes(2)
     );

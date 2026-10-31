@@ -379,11 +379,12 @@ export default function App() {
     }
   }, [overlayEnabled]);
 
-  // Build the audio context and open the Live socket during idle load: both
-  // cost a one-time setup that would otherwise land inside the first greeting.
+  // Build the audio context during idle load (cheap, just creates a
+  // suspended AudioContext). The Live socket is opened lazily on first
+  // interaction so opening the app stays fast — no WebSocket handshake
+  // on page load.
   useEffect(() => {
     geminiPlayer.prepareContext();
-    void liveConversation.prepare(voiceNameFor(voiceRef.current));
   }, []);
 
   // Check native permissions on mount.
