@@ -65,6 +65,7 @@ import {
 } from "./services/liveConversationService";
 import { micStream } from "./services/micStreamService";
 import { initWakeWordAndVADEngine } from "./services/nativeMicListener";
+import { runSkill } from "./services/skills";
 import {
   isNativeAndroid,
   startWakeWordService,
@@ -897,6 +898,16 @@ export default function App() {
       // What was said carries mood the mic cannot hear.
       recordUserText(transcript);
 
+      // Skill first: Maya handles simple things herself without an AI turn.
+      const skillReply = await runSkill(transcript);
+      if (skillReply) {
+        setPhase("idle");
+        await speakNatural(skillReply);
+        armHotFollowUpWindow();
+        scheduleHotListen(200);
+        return;
+      }
+
       const followUp = await handleFollowUpCommand(transcript);
       if (followUp.handled) {
         setPhase("idle");
@@ -1133,7 +1144,7 @@ export default function App() {
     startListening();
   }, [cancelTurn, clearHotFollowUpWindow, resumeWakeWordListening, startListening, stopDuplex]);
 
-  const submitText = (text: string) => {
+  const submitText = async (text: string) => {
     if (!text) return;
     if (!getGeminiApiKey()) {
       setShowSettings(true);
@@ -1143,6 +1154,13 @@ export default function App() {
     unlockAudioPlayback();
     // What was typed carries mood the mic cannot hear.
     recordUserText(text);
+    // Skill first: Maya handles simple things herself without an AI turn.
+    const skillReply = await runSkill(text);
+    if (skillReply) {
+      setInterimTranscript("");
+      await speakNatural(skillReply);
+      return;
+    }
     setInterimTranscript("");
     if (duplexRef.current) stopDuplex();
     // Typed input ends the hands-free conversation loop.
