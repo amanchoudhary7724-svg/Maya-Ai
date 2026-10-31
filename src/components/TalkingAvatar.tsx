@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { Mood } from "../services/moodService";
-import idleImage from "../assets/character_full.png";
+import idleImage from "../assets/character_talk.png";
 import talkingImage from "../assets/character_talk.png";
 import idleVideo from "../assets/talking_Cut.mp4";
-import talkingVideo from "../assets/talking.mp4";
+import talkingVideo from "../assets/Talking_Full.mp4";
 
 export type CharacterSize = "compact" | "medium" | "large";
 export type CharacterPhase = "idle" | "listening" | "processing" | "speaking";
