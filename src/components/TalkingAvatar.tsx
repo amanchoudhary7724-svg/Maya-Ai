@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { Mood } from "../services/moodService";
-import idleImage from "../assets/character_talk.png";
 import talkingImage from "../assets/character_talk.png";
 import talkingVideo from "../assets/Talking_Full.mp4";
 
@@ -65,7 +64,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
 
   const talkingRef = useRef<HTMLVideoElement>(null);
 
-  /** Play talking video only when Maya speaks; otherwise stay still. */
+  /** Same video file always: paused (still) when idle, playing when speaking. */
   useEffect(() => {
     if (!showVideo || !talkingRef.current) return;
     const talking = talkingRef.current;
@@ -119,20 +118,8 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
         }`}
         style={{ animationDuration: MOOD_BREATH[mood] }}
       >
-        {/* When idle: still PNG image — no movement, completely still */}
-        {!isSpeaking && (
-          <img
-            src={idleImage}
-            alt=""
-            draggable={false}
-            decoding="async"
-            style={{ maxHeight: SIZE_HEIGHT[size] }}
-            className="block h-auto w-auto max-w-none select-none object-contain"
-          />
-        )}
-
-        {/* Talking loop — lip-sync + gestures from Talking_Full.mp4 */}
-        {showVideo && isSpeaking && (
+        {/* Same video file: paused (still) when idle, playing (lip-sync + movement) when speaking */}
+        {showVideo && (
           <video
             ref={talkingRef}
             src={talkingVideo}
@@ -153,7 +140,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
         {/* PNG fallback — only shown when video fails to load */}
         {!showVideo && (
           <img
-            src={isSpeaking ? talkingImage : idleImage}
+            src={talkingImage ?? ""}
             alt=""
             draggable={false}
             decoding="async"

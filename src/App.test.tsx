@@ -130,9 +130,9 @@ describe("App stage", () => {
     expect(geminiPlayer.prepareContext).toHaveBeenCalled();
     expect(screen.getByRole("img", { name: "Maya" })).not.toBeNull();
     // The "MAYA" fallback text only renders when the videos fail; in
-    // jsdom the video branch renders, with the idle PNG underneath.
+    // jsdom the video branch renders, with the idle video paused underneath.
     expect(
-      screen.getByTestId("maya-character").querySelector("img")
+      screen.getByTestId("maya-character").querySelector("video")
     ).not.toBeNull();
     expect(screen.getByPlaceholderText("Talk to MAYA...")).not.toBeNull();
     expect(
