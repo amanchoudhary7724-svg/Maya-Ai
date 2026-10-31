@@ -71,7 +71,7 @@ const CONNECT_TIMEOUT_MS = 4000;
 // Command-shaped text keeps the JSON-capable HTTP path. Broad on purpose: a
 // chat line sent to the action path still answers, a command sent here cannot.
 const ACTION_INTENT =
-  /\b(call|dial|whatsapp|message|send|bhej|open|khol|launch|play|chala|search|dhoond|torch|flashlight|volume|navigate|directions|map|youtube|subscribe|screenshot|notification|reminder|alarm|pause|skip|band)\b/i;
+  /\b(call|dial|whatsapp|message|send|bhej|open|khol|launch|play|chala|search|dhoond|torch|flashlight|volume|navigate|directions|map|youtube|subscribe|screenshot|notification|reminder|alarm|pause|skip|band|website|sito|webpage|banaye|banao|portfolio|gym|ecommerce|e-commerce)\b/i;
 
 /** True when a turn is safe to run on the audio-only Live socket. */
 export function liveCanHandle(text: string): boolean {

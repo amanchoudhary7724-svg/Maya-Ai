@@ -17,6 +17,7 @@
 import { GoogleGenAI, ThinkingLevel, type ThinkingConfig } from "@google/genai";
 import { loadProviderConfig, isProviderConfigured, type AIProviderResponse, type ChatMessage, type ToolDefinition } from "./aiProviderService";
 import { getCurrentMode, buildSystemInstruction, RelationshipMode } from "./relationshipService";
+import { getGeminiApiKey } from "./geminiService";
 
 /** Thrown on HTTP 429 / RESOURCE_EXHAUSTED. Never retried. */
 export class QuotaExhaustedError extends Error {
@@ -382,6 +383,24 @@ export async function legacyChatWithFailover(options: LegacyChatOptions): Promis
         const args = JSON.parse(call.function.arguments);
         const confirmation = await executeSelfModifyCall({ args });
         result += `\n${confirmation}`;
+      }
+      if (call.function.name === "build_website") {
+        const args = JSON.parse(call.function.arguments);
+        const topic = args.topic || "";
+        const apiKey = getGeminiApiKey();
+        if (!apiKey) {
+          result += "\nGemini API key nahi hai. Settings (⚙️) me jaake key add karein.";
+          continue;
+        }
+        const { generateAnimatedWebsite } = await import("./devAgentService");
+        const { saveAndOpenGeneratedWebsite } = await import("./nativeBridge");
+        try {
+          const html = await generateAnimatedWebsite(apiKey, topic);
+          const saved = await saveAndOpenGeneratedWebsite(html);
+          result += `\n${saved.success ? "Website ban kar khol di hai." : "Website banane mein dikkat aayi."}`;
+        } catch (error) {
+          result += `\nWebsite bana na sambhav nahi hua: ${error instanceof Error ? error.message : String(error)}`;
+        }
       }
     }
     return result;

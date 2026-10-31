@@ -88,6 +88,25 @@ export const PHONE_AGENT_TOOLS = [
       required: ["mutationType", "parameters", "confirmationVoice"],
     },
   },
+  {
+    name: "build_website",
+    description:
+      "Build a complete website for the user — a gym site, portfolio, e-commerce site, or any web application. Generates HTML with Tailwind, GSAP, Three.js, and opens it.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        topic: {
+          type: Type.STRING,
+          description: "What the website is about (e.g., 'gym', 'portfolio', 'e-commerce', 'restaurant')",
+        },
+        style: {
+          type: Type.STRING,
+          description: "Design style or specific requirements (optional)",
+        },
+      },
+      required: ["topic"],
+    },
+  },
 ];
 
 export function describeChatError(error: any): string {
