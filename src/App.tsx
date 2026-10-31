@@ -58,7 +58,6 @@ import {
 } from "./services/moodService";
 import { stopSpokenAudio, unlockAudioPlayback } from "./utils/audioUtils";
 import { geminiPlayer } from "./services/geminiAudioPlayer";
-import { playInstantGreeting } from "./services/instantAudioCache";
 import {
   FAST_VOICE_CONFIG,
   liveCanHandle,
@@ -118,7 +117,6 @@ import {
   handleFollowUpCommand,
   isHotFollowUpWindowActive,
 } from "./services/universalContextRouter";
-import { getInstantLocalReply } from "./services/fastResponseRouter";
 
 type CharacterVisualState =
   | "idle"
@@ -438,28 +436,18 @@ export default function App() {
       if (!clean) return false;
 
       let spoke = false;
-      // Greetings live in memory; only unknown text pays a TTS round-trip.
-      const instant = playInstantGreeting(clean, () => {
-        spoke = true;
-        if (manageAvatar) {
-          setPhase("speaking");
-          setIsSpeaking(true);
+      try {
+        for await (const pcm of streamMayaAudio(clean, undefined, voiceNameFor(voiceRef.current))) {
+          geminiPlayer.playChunk(pcm, () => {
+            spoke = true;
+            if (manageAvatar) {
+              setPhase("speaking");
+              setIsSpeaking(true);
+            }
+          });
         }
-      });
-      if (!instant) {
-        try {
-          for await (const pcm of streamMayaAudio(clean, undefined, voiceNameFor(voiceRef.current))) {
-            geminiPlayer.playChunk(pcm, () => {
-              spoke = true;
-              if (manageAvatar) {
-                setPhase("speaking");
-                setIsSpeaking(true);
-              }
-            });
-          }
-        } catch (error) {
-          console.error("Maya voice failed:", error);
-        }
+      } catch (error) {
+        console.error("Maya voice failed:", error);
       }
 
       if (spoke) await geminiPlayer.waitForDrain();
@@ -909,26 +897,6 @@ export default function App() {
       // What was said carries mood the mic cannot hear.
       recordUserText(transcript);
 
-      // Bare greetings never wait on a network round-trip.
-      const greeting = getInstantLocalReply(transcript);
-      if (greeting) {
-        commitMessages((previous) => [
-          ...previous,
-          { id: nextId(), sender: "user", text: transcript },
-          { id: nextId(), sender: "maya", text: greeting },
-        ]);
-        setPhase("idle");
-        void speakNatural(greeting).then((spoke) => {
-          if (!spoke) {
-            const failure = getTtsFailure();
-            if (failure) setNotice(failure);
-          }
-          armHotFollowUpWindow();
-          if (hotModeRef.current) scheduleHotListen(200);
-        });
-        return;
-      }
-
       const followUp = await handleFollowUpCommand(transcript);
       if (followUp.handled) {
         setPhase("idle");
@@ -1186,19 +1154,6 @@ export default function App() {
     }
     if (phaseRef.current === "listening" || duplexRef.current) {
       stopDuplex();
-    }
-
-    // Greetings answer locally: text first, TTS in the background.
-    const greeting = getInstantLocalReply(text);
-    if (greeting) {
-      commitMessages((previous) => [
-        ...previous,
-        { id: nextId(), sender: "user", text },
-        { id: nextId(), sender: "maya", text: greeting },
-      ]);
-      setPhase("idle");
-      void speakNatural(greeting);
-      return;
     }
 
     startTurn(text);

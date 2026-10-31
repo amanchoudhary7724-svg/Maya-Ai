@@ -16,7 +16,6 @@ import {
 } from "./services/geminiService";
 import { executeActionQueue } from "./services/androidBridge";
 import { geminiPlayer } from "./services/geminiAudioPlayer";
-import { playInstantGreeting } from "./services/instantAudioCache";
 import { liveCanHandle, liveConversation } from "./services/liveConversationService";
 import { micStream } from "./services/micStreamService";
 import App from "./App";
@@ -35,10 +34,6 @@ vi.mock("./services/geminiAudioPlayer", () => ({
     waitForDrain: vi.fn(),
     stop: vi.fn(),
   },
-}));
-
-vi.mock("./services/instantAudioCache", () => ({
-  playInstantGreeting: vi.fn(() => false),
 }));
 
 vi.mock("./services/liveConversationService", () => ({
@@ -104,7 +99,6 @@ describe("App stage", () => {
       }
     );
     vi.mocked(geminiPlayer.waitForDrain).mockResolvedValue(undefined);
-    vi.mocked(playInstantGreeting).mockReturnValue(false);
     vi.mocked(liveConversation.prepare).mockResolvedValue(false);
     vi.mocked(liveConversation.respond).mockResolvedValue(false);
     vi.mocked(liveConversation.startMic).mockReturnValue(true);
@@ -168,31 +162,7 @@ describe("App stage", () => {
     );
   });
 
-  it("answers a short greeting locally without calling the model", async () => {
-    render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "hi" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-
-    // Committed synchronously; no network turn was started, and no subtitle.
-    expect(screen.queryByText(/boliye/)).toBeNull();
-    expect(getMayaResponseStream).not.toHaveBeenCalled();
-    await waitFor(() =>
-      expect(streamMayaAudio).toHaveBeenCalledWith(
-        expect.stringMatching(/Hello|Namaste|Maya hoon/),
-        undefined,
-        "Aoede"
-      )
-    );
-  });
-
-  it("plays a greeting from the embedded clip without any TTS request", async () => {
-    vi.mocked(playInstantGreeting).mockImplementation((_text, onStart) => {
-      onStart?.();
-      return true;
-    });
-
+  it("sends a greeting to the model instead of a canned local reply", async () => {
     render(<App />);
     fireEvent.change(screen.getByTestId("message-input"), {
       target: { value: "hi" },
@@ -200,13 +170,15 @@ describe("App stage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() =>
-      expect(playInstantGreeting).toHaveBeenCalledWith(
-        expect.stringMatching(/Hello|Namaste|Maya hoon/),
-        expect.any(Function)
+      expect(getMayaResponseStream).toHaveBeenCalledWith(
+        "hi",
+        expect.any(Array),
+        expect.any(Function),
+        expect.anything()
       )
     );
-    expect(getMayaResponseStream).not.toHaveBeenCalled();
-    expect(streamMayaAudio).not.toHaveBeenCalled();
+    // No fixed greeting may be committed to the transcript any more.
+    expect(screen.queryByText(/Hello! Haan bolo|Namaste! Kaise|Maya hoon/)).toBeNull();
   });
 
   it("speaks a chat turn on the warm Live socket, without chat or TTS requests", async () => {
