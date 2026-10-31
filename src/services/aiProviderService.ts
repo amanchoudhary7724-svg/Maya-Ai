@@ -12,8 +12,8 @@ export interface AIProviderConfig {
   enabled: boolean;
 }
 
-/** Provider identifiers. Gemini is the only provider the APK can reach. */
-export type ProviderId = "gemini";
+/** Provider identifiers. Gemini is the primary provider; NVIDIA NIM is the fallback. */
+export type ProviderId = "gemini" | "nvidia";
 
 /** Configuration loaded from localStorage */
 export const AI_PROVIDER_CONFIGS: Record<ProviderId, AIProviderConfig> = {
@@ -34,11 +34,20 @@ export const AI_PROVIDER_CONFIGS: Record<ProviderId, AIProviderConfig> = {
     ],
     enabled: true,
   },
+  nvidia: {
+    name: "NVIDIA NIM",
+    apiKey: "", // Loaded from localStorage at runtime
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    defaultModel: "meta/llama-3.1-8b-instruct",
+    availableModels: ["meta/llama-3.1-8b-instruct"],
+    enabled: true,
+  },
 };
 
 /** Keys for localStorage persistence */
 export const PROVIDER_KEYS = {
   gemini: "maya_gemini_api_key",
+  nvidia: "maya_nvidia_api_key",
 };
 
 /** Loads the API key from localStorage. */
@@ -83,7 +92,7 @@ export function getActiveProviderConfig(provider: ProviderId): AIProviderConfig 
 /** Validates that the Gemini provider is configured */
 export function validateProviderSetup(): { valid: boolean; missing: ProviderId[] } {
   const missing: ProviderId[] = [];
-  for (const provider of ["gemini"] as ProviderId[]) {
+  for (const provider of ["gemini", "nvidia"] as ProviderId[]) {
     if (!isProviderConfigured(provider)) {
       missing.push(provider);
     }

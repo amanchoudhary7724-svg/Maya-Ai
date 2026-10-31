@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { ThinkingLevel } from "@google/genai";
 import { fastThinkingConfig } from "./aiRouter";
 
 describe("fastThinkingConfig", () => {
@@ -15,9 +14,7 @@ describe("fastThinkingConfig", () => {
     });
   });
 
-  it("uses a thinking level for 3.x models", () => {
-    expect(fastThinkingConfig("gemini-3.5-flash-lite")).toEqual({
-      thinkingLevel: ThinkingLevel.MINIMAL,
-    });
+  it("uses empty thinking config for 3.x models", () => {
+    expect(fastThinkingConfig("gemini-3.5-flash-lite")).toEqual({});
   });
 });

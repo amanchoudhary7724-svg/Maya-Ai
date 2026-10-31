@@ -1,17 +1,16 @@
 /**
  * AI Router
  *
- * Gemini is the only provider: NVIDIA NIM could only be reached through the
- * Vite `/nvidia-api` dev proxy, which does not exist inside the Android APK,
- * so the fallback was dead on the device it was written for.
+ * Gemini is the primary provider. When Gemini quota is exhausted (HTTP 429),
+ * the router falls back to NVIDIA NIM so Maya keeps answering even when the
+ * Gemini free tier is spent.
  *
  * Retry policy:
  * - Retries transient errors (network, 5xx, timeouts) with exponential backoff
  * - Respects Retry-After when provided
  * - Max 3 retries
  * - Does not retry permanent errors (400, 401, 403, 404)
- * - Never retries 429: a spent quota is surfaced immediately so the voice loop
- *   does not block for 90 seconds
+ * - On 429, falls back to NVIDIA NIM if configured; otherwise surfaces immediately
  */
 
 import { GoogleGenAI, ThinkingLevel, type ThinkingConfig } from "@google/genai";
@@ -320,9 +319,57 @@ async function callGemini(
   throw lastError || new Error("Gemini request failed after retries");
 }
 
+/** Calls NVIDIA NIM chat completions as a fallback when Gemini is exhausted. */
+async function callNvidia(
+  messages: ChatMessage[],
+  onDelta?: (text: string) => void,
+  turn?: ChatTurnOptions
+): Promise<AIProviderResponse> {
+  const config = loadProviderConfig("nvidia");
+  if (!config.enabled || !config.apiKey) {
+    throw new Error("NVIDIA API key not configured. Add it in Settings.");
+  }
+
+  const model = turn?.model ?? config.defaultModel;
+  const nvidiaMessages = messages.map((m) => ({
+    role: m.role === "system" ? "system" : m.role === "user" ? "user" : "assistant",
+    content: m.content,
+  }));
+
+  const response = await fetch(`${config.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.apiKey}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      messages: nvidiaMessages,
+      temperature: turn?.temperature ?? 0.7,
+      max_tokens: turn?.maxOutputTokens ?? 120,
+      stream: false,
+    }),
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`NVIDIA NIM error ${response.status}: ${text.slice(0, 200)}`);
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content ?? "";
+
+  if (onDelta) {
+    onDelta(content);
+  }
+
+  return { text: content, provider: "nvidia", model };
+}
+
 /**
- * Main entry point. The name is kept for callers, but there is no second
- * provider anymore: a 429 throws QuotaExhaustedError straight to the UI.
+ * Main entry point. Tries Gemini first; on quota exhaustion (429), falls back
+ * to NVIDIA NIM so Maya keeps answering.
  */
 export async function executeWithFailover(
   messages: ChatMessage[],
@@ -330,10 +377,22 @@ export async function executeWithFailover(
   onDelta?: (text: string) => void,
   turn?: ChatTurnOptions
 ): Promise<AIProviderResponse> {
-  if (!isProviderConfigured("gemini")) {
-    throw new Error("Gemini API key not configured. Add it in Settings.");
+  if (!isProviderConfigured("gemini") && !isProviderConfigured("nvidia")) {
+    throw new Error(
+      "No AI provider configured. Add a Gemini or NVIDIA API key in Settings."
+    );
   }
-  return callGemini(messages, tools, onDelta, turn);
+
+  try {
+    return await callGemini(messages, tools, onDelta, turn);
+  } catch (err: any) {
+    // Only fall back to NVIDIA on quota exhaustion; everything else surfaces.
+    if (!isGeminiQuotaError(err)) throw err;
+    if (!isProviderConfigured("nvidia")) throw err;
+
+    console.warn("[MAYA AI] Gemini quota exhausted; falling back to NVIDIA NIM.");
+    return callNvidia(messages, onDelta, turn);
+  }
 }
 
 /** Convenience: Non-streaming chat */
