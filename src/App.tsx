@@ -1,18 +1,26 @@
-﻿import React, { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
   Check,
-  ChevronDown,
   Database,
-  Loader2,
   Settings,
-  X,
 } from "lucide-react";
 import {
   TalkingAvatar,
 } from "./components/TalkingAvatar";
 import { ControlDock } from "./components/ControlDock";
 import PermissionSetupModal from "./components/PermissionSetupModal";
+import { SettingsModal, VOICE_OPTIONS, type PersonalityMode, type SettingsPayload, type VoiceOption } from "./components/SettingsModal";
+import { MemoryModal } from "./components/MemoryModal";
+import { STAGE_CSS } from "./components/stageCss";
+import {
+  readStored,
+  writeStored,
+  DELAY_TASKS_STORAGE,
+  GEMINI_KEY_STORAGE,
+  NVIDIA_KEY_STORAGE,
+  VOICE_API_KEY_STORAGE,
+  VOICE_STORAGE,
+} from "./utils/storage";
 import {
   executeAndroidAction,
   executeActionQueue,
@@ -33,18 +41,15 @@ import {
 } from "./services/geminiService";
 import { QuotaExhaustedError } from "./services/aiRouter";
 import {
-  MODES,
-  PERSONAS,
   getCurrentMode,
   setCurrentMode,
   getCurrentPersona,
   setCurrentPersona,
   getReplyLanguage,
   setReplyLanguage,
-  type RelationshipMode,
   type ReplyLanguage,
 } from "./services/relationshipService";
-import { getMemories, deleteMemory, clearAllMemories, detectAndSaveMemories } from "./services/memoryService";
+import { getMemories, deleteMemory, detectAndSaveMemories } from "./services/memoryService";
 import { stopSpokenAudio, unlockAudioPlayback } from "./utils/audioUtils";
 import { geminiPlayer } from "./services/geminiAudioPlayer";
 import { playInstantGreeting } from "./services/instantAudioCache";
@@ -121,27 +126,6 @@ interface ChatMessage {
   text: string;
 }
 
-type PersonalityMode = Extract<
-  RelationshipMode,
-  "assistant" | "girlfriend" | "teacher" | "daughter"
->;
-
-const PERSONALITY_MODES: PersonalityMode[] = [
-  "assistant",
-  "girlfriend",
-  "teacher",
-  "daughter",
-];
-
-const PERSONALITY_OPTIONS = PERSONALITY_MODES.map((id) => {
-  const config = MODES.find((mode) => mode.id === id);
-  return {
-    id,
-    label: config?.label ?? id,
-    description: config?.description ?? "",
-  };
-});
-
 /** Action types that run through the native WhatsApp / multi-step pipeline. */
 const WHATSAPP_ACTION_TYPES: AssistantIntentType[] = [
   "AUTO_FLOW",
@@ -152,51 +136,6 @@ const WHATSAPP_ACTION_TYPES: AssistantIntentType[] = [
   "WHATSAPP_SEND_ATTACHMENT",
   "WHATSAPP_MANAGE_PROFILE",
 ];
-
-type VoiceOption = "natural" | "sweet" | "professional";
-
-const VOICE_OPTIONS: Array<{ id: VoiceOption; label: string }> = [
-  { id: "natural", label: "Maya Natural (Female)" },
-  { id: "sweet", label: "Sweet / Soft Hindi" },
-  { id: "professional", label: "Professional Assistant" },
-];
-
-const GEMINI_KEY_STORAGE = "maya_gemini_api_key";
-const VOICE_API_KEY_STORAGE = "maya_voice_api_key";
-const NVIDIA_KEY_STORAGE = "maya_nvidia_api_key";
-const VOICE_STORAGE = "maya_selected_voice";
-const DELAY_TASKS_STORAGE = "maya_delay_tasks";
-
-const REPLY_LANGUAGES: Array<{ id: ReplyLanguage; label: string }> = [
-  { id: "auto", label: "Auto (match me)" },
-  { id: "hinglish", label: "Hinglish" },
-  { id: "hindi", label: "Hindi" },
-  { id: "english", label: "English" },
-];
-
-const LABEL_CLASS =
-  "mb-1.5 block text-[11px] font-medium uppercase tracking-[0.16em] text-zinc-500";
-const FIELD_CLASS =
-  "w-full rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:border-indigo-500/60 focus:outline-none";
-const HINT_CLASS = "mt-1 text-[10px] leading-relaxed text-zinc-600";
-
-/** localStorage can throw (private mode, blocked storage); never crash a render. */
-function readStored(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function writeStored(key: string, value: string): void {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch {
-    // Storage unavailable — the value still applies to this tab's state.
-  }
-}
 
 function readVoiceOption(): VoiceOption {
   const saved = readStored(VOICE_STORAGE);
@@ -259,563 +198,11 @@ function firstChunkEnd(text: string): number {
   return count >= 8 ? end : 0;
 }
 
-/** Permission badge for Settings Modal (Android-only). */
-function PermissionBadge({
-  label,
-  granted,
-  onAction,
-  actionLabel,
-}: {
-  label: string;
-  granted: boolean;
-  onAction: () => void;
-  actionLabel: string;
-}) {
-  return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center gap-2">
-        <span
-          className={`w-2 h-2 rounded-full ${granted ? "bg-emerald-400" : "bg-amber-400"}`}
-        />
-        <span className="text-sm text-zinc-200">{label}</span>
-      </div>
-      {!granted && (
-        <button
-          type="button"
-          onClick={onAction}
-          className="text-[11px] px-2 py-1 rounded bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30 transition-colors"
-        >
-          {actionLabel}
-        </button>
-      )}
-      {granted && (
-        <span className="text-[11px] text-emerald-400">Enabled</span>
-      )}
-    </div>
-  );
-}
-
-interface SettingsPayload {
-  geminiKey: string;
-  voiceKey: string;
-  nvidiaKey: string;
-  voice: VoiceOption;
-  mode: PersonalityMode;
-  persona: string | null;
-}
-
 declare global {
   interface Window {
     SpeechRecognition: any;
     webkitSpeechRecognition: any;
   }
-}
-
-const STAGE_CSS = `
-/* Solid single color for video background and UI background — both match. */
-.maya-bg {
-  background: #000000;
-}
-
-/* Two dust layers drifting at different speeds, each twinkling on its own cycle. */
-.maya-stars,
-.maya-stars::before {
-  position: absolute;
-  inset: -18%;
-  pointer-events: none;
-  background-repeat: repeat;
-  will-change: transform, opacity;
-}
-.maya-stars {
-  background-image:
-    radial-gradient(1.4px 1.4px at 26px 34px, rgba(224, 242, 254, 0.9), transparent),
-    radial-gradient(1px 1px at 138px 92px, rgba(165, 243, 252, 0.7), transparent),
-    radial-gradient(1.2px 1.2px at 244px 158px, rgba(255, 255, 255, 0.55), transparent),
-    radial-gradient(1px 1px at 312px 46px, rgba(186, 230, 253, 0.55), transparent),
-    radial-gradient(1px 1px at 72px 214px, rgba(103, 232, 249, 0.5), transparent);
-  background-size: 360px 260px;
-  opacity: 0.55;
-  animation:
-    maya-twinkle 7s ease-in-out infinite alternate,
-    maya-drift 80s ease-in-out infinite alternate;
-}
-.maya-stars::before {
-  content: "";
-  background-image:
-    radial-gradient(1px 1px at 60px 70px, rgba(255, 255, 255, 0.5), transparent),
-    radial-gradient(1px 1px at 170px 30px, rgba(186, 230, 253, 0.4), transparent),
-    radial-gradient(1.5px 1.5px at 100px 150px, rgba(103, 232, 249, 0.35), transparent),
-    radial-gradient(1px 1px at 210px 190px, rgba(255, 255, 255, 0.3), transparent);
-  background-size: 240px 200px;
-  opacity: 0.4;
-  animation:
-    maya-twinkle 11s ease-in-out infinite alternate-reverse,
-    maya-drift-slow 120s ease-in-out infinite alternate;
-}
-@keyframes maya-twinkle {
-  0%, 100% { opacity: 0.32; }
-  50% { opacity: 0.62; }
-}
-@keyframes maya-drift {
-  from { transform: translate3d(-2%, -1%, 0); }
-  to { transform: translate3d(2%, 1.5%, 0); }
-}
-@keyframes maya-drift-slow {
-  from { transform: translate3d(1.5%, 1%, 0); }
-  to { transform: translate3d(-1.5%, -1%, 0); }
-}
-
-/* Gentle breathing: vertical float plus a barely-there chest expansion. */
-@keyframes maya-breathe {
-  0%, 100% { transform: translateY(0) scale(1); }
-  50% { transform: translateY(-4px) scale(1.006); }
-}
-.maya-float { animation: maya-breathe 3.5s ease-in-out infinite; }
-
-.maya-character {
-  filter:
-    drop-shadow(0 0 12px rgba(34, 211, 238, 0.28))
-    drop-shadow(0 16px 28px rgba(0, 0, 0, 0.55));
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 96%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 96%, transparent 100%);
-}
-
-/* Speaking: glow pulse on the behind-light (handled by .maya-speaking-glow on wrapper). */
-@keyframes maya-speak-glow {
-  0%, 100% {
-    filter:
-      drop-shadow(0 0 10px rgba(34, 211, 238, 0.3))
-      drop-shadow(0 16px 28px rgba(0, 0, 0, 0.55));
-  }
-  50% {
-    filter:
-      drop-shadow(0 0 26px rgba(34, 211, 238, 0.62))
-      drop-shadow(0 16px 28px rgba(0, 0, 0, 0.55));
-  }
-}
-.maya-speaking-glow {
-  animation: maya-speak-glow 1.8s ease-in-out infinite;
-}
-
-.maya-listening-glow {
-  filter:
-    drop-shadow(0 0 18px rgba(52, 211, 153, 0.45))
-    drop-shadow(0 16px 28px rgba(0, 0, 0, 0.55));
-}
-
-/* Floating composer: dark glass, neon accent rim, soft outer bloom. */
-.maya-dock {
-  border: 1px solid rgba(0, 220, 255, 0.32);
-  background: rgba(10, 25, 38, 0.85);
-  box-shadow:
-    0 0 15px rgba(0, 220, 255, 0.25),
-    0 18px 45px -12px rgba(0, 0, 0, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-}
-.maya-mic,
-.maya-send {
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--accent-color, #22d3ee) 92%, #fff 8%),
-    color-mix(in srgb, var(--accent-color, #22d3ee) 76%, #000 24%)
-  );
-  box-shadow:
-    0 0 18px -2px color-mix(in srgb, var(--accent-color, #22d3ee) 60%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.4);
-}
-.maya-send:disabled {
-  box-shadow: none;
-}
-@keyframes maya-mic-pulse {
-  0%, 100% {
-    box-shadow:
-      0 0 0 0 rgba(34, 211, 238, 0.4),
-      0 0 18px -2px rgba(34, 211, 238, 0.6),
-      inset 0 1px 0 rgba(255, 255, 255, 0.4);
-  }
-  50% {
-    box-shadow:
-      0 0 0 9px rgba(34, 211, 238, 0),
-      0 0 28px 2px rgba(34, 211, 238, 0.45),
-      inset 0 1px 0 rgba(255, 255, 255, 0.4);
-  }
-}
-.maya-mic-active { animation: maya-mic-pulse 1.8s ease-in-out infinite; }
-
-@keyframes maya-wave {
-  0%, 100% { transform: scaleY(0.35); }
-  50% { transform: scaleY(1); }
-}
-.maya-wave span {
-  display: block;
-  width: 3px;
-  height: 14px;
-  border-radius: 999px;
-  background: var(--accent-color, #22d3ee);
-  transform-origin: bottom;
-  animation: maya-wave 1s ease-in-out infinite;
-}
-.maya-wave span:nth-child(2) { animation-delay: 0.15s; }
-.maya-wave span:nth-child(3) { animation-delay: 0.3s; }
-.maya-wave span:nth-child(4) { animation-delay: 0.45s; }
-
-@media (prefers-reduced-motion: reduce) {
-  .maya-wave span,
-  .maya-mic-active { animation: none; }
-  .maya-float,
-  .maya-speaking-glow,
-  .maya-stars,
-  .maya-stars::before { animation: none; }
-}
-`;
-
-/* ------------------------------------------------------------------ */
-/*  Settings — API key + personality mode                              */
-/* ------------------------------------------------------------------ */
-
-function SettingsModal({
-  initialMode,
-  initialVoice,
-  onSave,
-  onClose,
-  overlayEnabled,
-  onOverlayToggle,
-  initialPersona,
-  nativePermissions,
-  onCheckPermissions,
-  onOpenOverlaySettings,
-  onOpenAccessibilitySettings,
-  onRequestBatteryExemption,
-  replyLanguage,
-  onReplyLanguageChange,
-}: {
-  initialMode: PersonalityMode;
-  initialVoice: VoiceOption;
-  onSave: (settings: SettingsPayload) => void;
-  onClose: () => void;
-  overlayEnabled: boolean;
-  onOverlayToggle: (enabled: boolean) => void;
-  initialPersona: string | null;
-  nativePermissions: { overlay: boolean; accessibility: boolean; batteryExempt: boolean };
-  onCheckPermissions: () => void;
-  onOpenOverlaySettings: () => void;
-  onOpenAccessibilitySettings: () => void;
-  onRequestBatteryExemption: () => void;
-  replyLanguage: ReplyLanguage;
-  onReplyLanguageChange: (language: ReplyLanguage) => void;
-  nvidiaKey: string;
-  onNvidiaKeyChange: (key: string) => void;
-}) {
-  const [geminiKey, setGeminiKey] = useState(getGeminiApiKey);
-  const [nvidiaKeyState, setNvidiaKeyState] = useState(() =>
-    readStored(NVIDIA_KEY_STORAGE)
-  );
-  const [voiceKey, setVoiceKey] = useState(() =>
-    readStored(VOICE_API_KEY_STORAGE)
-  );
-  const [voice, setVoice] = useState<VoiceOption>(initialVoice);
-  const [mode, setMode] = useState<PersonalityMode>(initialMode);
-  const [persona, setPersona] = useState<string | null>(initialPersona);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
-  const save = (event: React.FormEvent) => {
-    event.preventDefault();
-    const key = geminiKey.trim();
-    if (!key) return;
-    onSave({
-      geminiKey: key,
-      voiceKey: voiceKey.trim(),
-      nvidiaKey: nvidiaKeyState.trim(),
-      voice,
-      mode,
-      persona,
-    });
-  };
-
-  const activeDescription =
-    PERSONALITY_OPTIONS.find((option) => option.id === mode)?.description ?? "";
-    PERSONALITY_OPTIONS.find((option) => option.id === mode)?.description ?? "";
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-start sm:justify-end sm:bg-black/40 sm:p-3 sm:pt-16 sm:pr-6"
-      onClick={onClose}
-      role="presentation"
-    >
-      <div
-        className="max-h-[58dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-3xl border-t border-cyan-300/15 bg-[#080e1c]/95 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 text-zinc-100 shadow-2xl shadow-black/70 backdrop-blur-2xl sm:max-h-[85dvh] sm:max-w-sm sm:rounded-3xl sm:border sm:p-5"
-        onClick={(event) => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="maya-settings-title"
-      >
-        <div
-          aria-hidden="true"
-          className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/15 sm:hidden"
-        />
-        <div className="mb-4 flex items-center justify-between">
-          <h2 id="maya-settings-title" className="text-base font-semibold">
-            Settings
-          </h2>          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-white"
-            aria-label="Close settings"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <form onSubmit={save} className="space-y-3.5">
-          <div>
-            <label htmlFor="maya-gemini-key" className={LABEL_CLASS}>
-              Gemini API Key
-            </label>
-            <input
-              id="maya-gemini-key"
-              type="password"
-              value={geminiKey}
-              onChange={(event) => setGeminiKey(event.target.value)}
-              placeholder="Paste your Gemini key"
-              autoComplete="off"
-              spellCheck={false}
-              className={FIELD_CLASS}
-            />
-          </div>
-
-          <div>
-            <label htmlFor="maya-voice-key" className={LABEL_CLASS}>
-              Voice API Key
-              <span className="ml-1 normal-case tracking-normal text-zinc-600">
-                Optional
-              </span>
-            </label>
-            <input
-              id="maya-voice-key"
-              type="password"
-              value={voiceKey}
-              onChange={(event) => setVoiceKey(event.target.value)}
-              placeholder="Paste your voice provider key"
-              autoComplete="off"
-              spellCheck={false}
-              className={FIELD_CLASS}
-            />
-            <p className={HINT_CLASS}>
-              Saved on this device. Reserved for a future voice provider;
-              not used yet.
-            </p>
-          </div>
-
-          <div>
-            <label htmlFor="maya-nvidia-key" className={LABEL_CLASS}>
-              NVIDIA API Key
-              <span className="ml-1 normal-case tracking-normal text-zinc-600">
-                Optional
-              </span>
-            </label>
-            <input
-              id="maya-nvidia-key"
-              type="password"
-              value={nvidiaKeyState}
-              onChange={(event) => setNvidiaKeyState(event.target.value)}
-              placeholder="Paste your NVIDIA key"
-              autoComplete="off"
-              spellCheck={false}
-              className={FIELD_CLASS}
-            />
-            <p className={HINT_CLASS}>
-              Saved on this device. Reserved for future integration;
-              not used yet.
-            </p>
-          </div>
-
-          <div>
-            <label htmlFor="maya-voice-select" className={LABEL_CLASS}>
-              Voice
-            </label>
-            <div className="relative">
-              <select
-                id="maya-voice-select"
-                value={voice}
-                onChange={(event) =>
-                  setVoice(event.target.value as VoiceOption)
-                }
-                className={`${FIELD_CLASS} appearance-none pr-9`}
-              >
-                {VOICE_OPTIONS.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                size={16}
-                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500"
-                aria-hidden="true"
-              />
-            </div>
-          </div>
-
-          {/* Reply language — applied immediately, no Save needed. */}
-          <div className="space-y-3 rounded-2xl border border-cyan-300/10 bg-cyan-950/10 p-3">
-            <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-cyan-200/70">
-              Language
-            </h3>
-
-            <div>
-              <label htmlFor="maya-reply-language" className={LABEL_CLASS}>
-                Reply language
-              </label>
-              <div className="relative">
-                <select
-                  id="maya-reply-language"
-                  value={replyLanguage}
-                  onChange={(event) =>
-                    onReplyLanguageChange(event.target.value as ReplyLanguage)
-                  }
-                  className={`${FIELD_CLASS} appearance-none pr-9`}
-                >
-                  {REPLY_LANGUAGES.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  size={16}
-                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500"
-                  aria-hidden="true"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <span className={LABEL_CLASS}>Personality</span>
-            <div
-              className="grid grid-cols-3 gap-1.5"
-              role="radiogroup"
-              aria-label="Personality mode"
-            >
-              {PERSONALITY_OPTIONS.map((option) => {
-                const active = option.id === mode;
-                return (
-                  <label
-                    key={option.id}
-                    className={`cursor-pointer rounded-xl border px-2 py-2 text-center text-[11px] font-medium transition-colors ${
-                      active
-                        ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
-                        : "border-zinc-800 bg-zinc-950/40 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="maya-personality"
-                      value={option.id}
-                      checked={active}
-                      onChange={() => setMode(option.id)}
-                      className="sr-only"
-                    />
-                    {option.label}
-                  </label>
-                );
-              })}
-            </div>
-            <p className="mt-1.5 min-h-[1.75rem] text-[11px] leading-relaxed text-zinc-500">
-              {activeDescription}
-            </p>
-          </div>
-
-          {/* Persona Selector */}
-          <div>
-            <span className={LABEL_CLASS}>Persona (Tone)</span>
-            <div className="relative">
-              <select
-                value={persona ?? ""}
-                onChange={(e) => setPersona(e.target.value || null)}
-                className={`${FIELD_CLASS} appearance-none pr-9`}
-              >
-                <option value="">None (Mode Default)</option>
-                {Object.keys(PERSONAS).map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-              <ChevronDown
-                size={16}
-                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500"
-                aria-hidden="true"
-              />
-            </div>
-            <p className={HINT_CLASS}>
-              Optional tone overlay. Personality mode sets identity; persona sets flavor.
-            </p>
-          </div>
-
-          {/* Native Android Permissions Card */}
-          {isNativeAndroid() && (
-            <div className="rounded-xl border border-zinc-700 bg-zinc-900/50 p-3">
-              <h3 className="text-sm font-medium text-zinc-200 mb-2">
-                Android System Permissions
-              </h3>
-              <div className="space-y-2">
-                <PermissionBadge
-                  label="Overlay Permission"
-                  granted={nativePermissions.overlay}
-                  onAction={onOpenOverlaySettings}
-                  actionLabel="Enable"
-                />
-                <PermissionBadge
-                  label="Accessibility Service"
-                  granted={nativePermissions.accessibility}
-                  onAction={onOpenAccessibilitySettings}
-                  actionLabel="Enable"
-                />
-                <PermissionBadge
-                  label="Battery Optimization Exemption"
-                  granted={nativePermissions.batteryExempt}
-                  onAction={onRequestBatteryExemption}
-                  actionLabel="Request"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={onCheckPermissions}
-                className="mt-2 text-[11px] text-indigo-400 hover:text-indigo-300"
-              >
-                Refresh Status
-              </button>
-            </div>
-          )}
-
-          <div className="flex gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 rounded-xl bg-zinc-800 px-4 py-2.5 text-sm text-zinc-300 transition-colors hover:bg-zinc-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!geminiKey.trim()}
-              className="flex-1 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Save
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -829,9 +216,6 @@ function readPersonalityMode(): PersonalityMode {
 
 export default function App() {
   const [showSettings, setShowSettings] = useState(() => !getGeminiApiKey());
-  const [nvidiaKey, setNvidiaKey] = useState(() =>
-    readStored(NVIDIA_KEY_STORAGE)
-  );
   const [showMemory, setShowMemory] = useState(false);
   const [delayTaskText, setDelayTaskText] = useState("");
   const [delayTaskTime, setDelayTaskTime] = useState("");
@@ -859,7 +243,7 @@ export default function App() {
   const [replyLanguage, setReplyLanguageState] =
     useState<ReplyLanguage>(getReplyLanguage);
   const [toast, setToast] = useState<string | null>(null);
-  const [overlayEnabled, setOverlayEnabled] = useState(() =>
+  const [overlayEnabled] = useState(() =>
     readStored("maya_overlay_enabled") === "true"
   );
   const [persona, setPersona] = useState(() => getCurrentPersona());
@@ -900,6 +284,20 @@ export default function App() {
       delayedTasks.length ? JSON.stringify(delayedTasks) : ""
     );
   }, [delayedTasks]);
+
+  const addDelayTask = useCallback(() => {
+    if (!delayTaskText.trim() || !delayTaskTime) return;
+    setDelayedTasks((prev) => [
+      ...prev,
+      { id: Date.now().toString(), text: delayTaskText.trim(), time: delayTaskTime },
+    ]);
+    setDelayTaskText("");
+    setDelayTaskTime("");
+  }, [delayTaskText, delayTaskTime]);
+
+  const removeDelayTask = useCallback((id: string) => {
+    setDelayedTasks((prev) => prev.filter((x) => x.id !== id));
+  }, []);
 
   useEffect(() => {
     const timers = delayedTasks.map((task) => {
@@ -1805,7 +1203,6 @@ export default function App() {
       setMode(payload.mode);
       setVoice(payload.voice);
       setPersona(payload.persona);
-      setNvidiaKey(payload.nvidiaKey);
       // Persona and voice are baked into the socket; rebuild it.
       liveConversation.close();
       void liveConversation.prepare(voiceNameFor(payload.voice));
@@ -1954,21 +1351,6 @@ export default function App() {
         </div>
       )}
 
-
-
-      {/* Header: Memory left, Settings right */}
-      <header className="absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-[max(0.9rem,env(safe-area-inset-top))]">
-        <button
-          type="button"
-          onClick={() => setShowSettings(true)}
-          className="relative rounded-full border border-white/10 bg-[#070b16]/60 p-2.5 text-slate-200 backdrop-blur-xl transition-all hover:border-cyan-300/30 hover:bg-white/10 hover:text-white active:scale-95"
-          title="Settings"
-          aria-label="Settings"
-        >
-          <Settings size={17} className="text-white" />
-        </button>
-      </header>
-
       {/* Header: Memory left, Settings right */}
       <header className="absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-[max(0.9rem,env(safe-area-inset-top))]">
         <button
@@ -2018,8 +1400,6 @@ export default function App() {
           initialVoice={voice}
           onSave={saveSettings}
           onClose={closeSettings}
-          overlayEnabled={overlayEnabled}
-          onOverlayToggle={setOverlayEnabled}
           initialPersona={persona}
           nativePermissions={nativePermissions}
           onCheckPermissions={() => checkNativePermissions().then(setNativePermissions)}
@@ -2028,8 +1408,6 @@ export default function App() {
           onRequestBatteryExemption={requestBatteryExemption}
           replyLanguage={replyLanguage}
           onReplyLanguageChange={changeReplyLanguage}
-          nvidiaKey={nvidiaKey}
-          onNvidiaKeyChange={setNvidiaKey}
         />
       )}
 
@@ -2039,132 +1417,20 @@ export default function App() {
       />
 
       {showMemory && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-start sm:justify-end sm:bg-black/40 sm:p-3 sm:pt-16 sm:pr-6"
-          onClick={() => setShowMemory(false)}
-          role="presentation"
-        >
-          <div
-            className="max-h-[58dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-3xl border-t border-cyan-300/15 bg-[#080e1c]/95 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 text-zinc-100 shadow-2xl shadow-black/70 backdrop-blur-2xl sm:max-h-[85dvh] sm:max-w-sm sm:rounded-3xl sm:border sm:p-5"
-            onClick={(event) => event.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="maya-memory-title"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/15 sm:hidden" />
-            <div className="mb-4 flex items-center justify-between">
-              <h2 id="maya-memory-title" className="text-base font-semibold">
-                Memory Bank
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowMemory(false)}
-                className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-white"
-                aria-label="Close memory"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="space-y-2 text-xs">
-              {getMemories().map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between p-2 rounded-lg bg-zinc-900/50 border border-zinc-800"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-[9px] font-mono text-zinc-600 uppercase">
-                      {m.category}
-                    </span>
-                    <span className="flex-1 truncate">{m.fact}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => deleteMemory(m.id)}
-                    className="text-zinc-500 hover:text-red-400 text-[10px]"
-                    aria-label="Delete memory"
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
-              {getMemories().length === 0 && (
-                <p className="text-[11px] text-zinc-600 text-center py-4">
-                  No memories stored yet.
-                </p>
-              )}
-              <p className={HINT_CLASS}>
-                {getMemories().length} memories stored. Auto-extracted from
-                conversation.
-              </p>
-
-              {/* Delay Task */}
-              <div className="mt-4 pt-4 border-t border-zinc-800">
-                <span className={LABEL_CLASS}>Delay Task</span>
-                <div className="flex gap-2 mt-2">
-                  <input
-                    type="text"
-                    value={delayTaskText}
-                    onChange={(e) => setDelayTaskText(e.target.value)}
-                    placeholder="Task text"
-                    className="flex-1 px-2 py-1.5 rounded bg-zinc-900/50 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400"
-                  />
-                  <input
-                    type="time"
-                    value={delayTaskTime}
-                    onChange={(e) => setDelayTaskTime(e.target.value)}
-                    className="px-2 py-1.5 rounded bg-zinc-900/50 border border-zinc-800 text-xs text-white focus:outline-none focus:border-cyan-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!delayTaskText.trim() || !delayTaskTime) return;
-                      setDelayedTasks((prev) => [
-                        ...prev,
-                        {
-                          id: Date.now().toString(),
-                          text: delayTaskText.trim(),
-                          time: delayTaskTime,
-                        },
-                      ]);
-                      setDelayTaskText("");
-                      setDelayTaskTime("");
-                    }}
-                    className="px-3 py-1.5 rounded bg-cyan-400 text-xs text-black font-medium hover:bg-cyan-300 focus:outline-none"
-                  >
-                    Add
-                  </button>
-                </div>
-                {delayedTasks.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    {delayedTasks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center justify-between p-1.5 rounded bg-zinc-900/50 border border-zinc-800 text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="text-zinc-400">{t.time}</span>
-                          <span className="text-white truncate">{t.text}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDelayedTasks((prev) =>
-                              prev.filter((x) => x.id !== t.id)
-                            )
-                          }
-                          className="text-zinc-500 hover:text-red-400"
-                          aria-label="Delete delay task"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <MemoryModal
+          memories={getMemories()}
+          onClose={() => setShowMemory(false)}
+          onDeleteMemory={deleteMemory}
+          delay={{
+            text: delayTaskText,
+            time: delayTaskTime,
+            tasks: delayedTasks,
+            onTextChange: setDelayTaskText,
+            onTimeChange: setDelayTaskTime,
+            onAdd: addDelayTask,
+            onRemove: removeDelayTask,
+          }}
+        />
       )}
     </div>
   );
