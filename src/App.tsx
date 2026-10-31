@@ -65,7 +65,7 @@ import {
 } from "./services/liveConversationService";
 import { micStream } from "./services/micStreamService";
 import { initWakeWordAndVADEngine } from "./services/nativeMicListener";
-import { runSkill } from "./services/skills";
+import { runSkill, tradingSkill } from "./services/skills";
 import {
   isNativeAndroid,
   startWakeWordService,
@@ -1195,8 +1195,16 @@ export default function App() {
       setShowSettings(false);
       setNotice(null);
       showToast("Settings saved");
+      // Auto-connect broker if API key is present
+      if (tradingSkill) {
+        tradingSkill.reloadBroker();
+        void tradingSkill.connectBroker().then((ok) => {
+          if (ok) showToast("Broker connected");
+          else showToast("Broker connect failed: " + tradingSkill.getState().lastError);
+        });
+      }
     },
-    [showToast]
+    [showToast, tradingSkill]
   );
 
   useEffect(() => {

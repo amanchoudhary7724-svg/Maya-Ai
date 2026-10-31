@@ -7,6 +7,15 @@
 import type { BrokerConfig, MarketQuote, OrderResult, TradeSignal } from "./types";
 import { BrokerAdapter, PaperBroker, ZerodhaBroker } from "./broker";
 import { getQuote, getMultipleQuotes } from "./marketData";
+import {
+  readStored,
+  BROKER_TYPE_STORAGE,
+  BROKER_API_KEY_STORAGE,
+  BROKER_API_SECRET_STORAGE,
+  BROKER_ACCESS_TOKEN_STORAGE,
+  BROKER_BASE_URL_STORAGE,
+  BROKER_MODE_STORAGE,
+} from "../../../utils/storage";
 
 const DEFAULT_WATCHLIST = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "KOTAKBANK", "LT", "ASIANPAINT"];
 
@@ -20,11 +29,46 @@ export class TradingSkill {
     lastError: null,
   };
 
+  constructor() {
+    // Auto-load broker config from localStorage on init
+    this.loadStoredBroker();
+  }
+
+  private loadStoredBroker(): void {
+    const type = readStored(BROKER_TYPE_STORAGE);
+    const apiKey = readStored(BROKER_API_KEY_STORAGE);
+    const apiSecret = readStored(BROKER_API_SECRET_STORAGE);
+    const accessToken = readStored(BROKER_ACCESS_TOKEN_STORAGE);
+    const baseUrl = readStored(BROKER_BASE_URL_STORAGE);
+    const mode = (readStored(BROKER_MODE_STORAGE) as "paper" | "live") || "paper";
+
+    if (!type || !apiKey) return; // No broker configured yet
+
+    const config: BrokerConfig = {
+      name: type as BrokerConfig["name"],
+      apiKey,
+      apiSecret,
+      baseUrl: baseUrl || "https://api.zerodha.com",
+      accessToken: accessToken || undefined,
+      mode,
+    };
+
+    this.setBroker(config);
+  }
+
+  /** Re-read broker config from localStorage and re-init broker adapter. */
+  reloadBroker(): void {
+    this.disconnectBroker();
+    this.loadStoredBroker();
+  }
+
   setBroker(config: BrokerConfig): void {
     if (config.name === "zerodha") {
       this.broker = new ZerodhaBroker(config);
+    } else if (config.name === "alpaca") {
+      this.broker = new PaperBroker(); // Alpaca adapter would go here
     } else {
-      this.broker = new PaperBroker();
+      this.broker = new PaperBroker(); // Default to paper for unknown
     }
     this.state.broker = config;
   }

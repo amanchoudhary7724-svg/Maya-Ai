@@ -10,8 +10,15 @@ import {
 } from "../services/relationshipService";
 import {
   readStored,
+  writeStored,
   NVIDIA_KEY_STORAGE,
   VOICE_API_KEY_STORAGE,
+  BROKER_TYPE_STORAGE,
+  BROKER_API_KEY_STORAGE,
+  BROKER_API_SECRET_STORAGE,
+  BROKER_ACCESS_TOKEN_STORAGE,
+  BROKER_BASE_URL_STORAGE,
+  BROKER_MODE_STORAGE,
 } from "../utils/storage";
 import { LABEL_CLASS, FIELD_CLASS, HINT_CLASS } from "./formClasses";
 
@@ -134,6 +141,14 @@ export function SettingsModal({
   const [voiceKey, setVoiceKey] = useState(() =>
     readStored(VOICE_API_KEY_STORAGE)
   );
+  const [brokerType, setBrokerType] = useState<"zerodha" | "upstox" | "alpaca" | "paper">("paper");
+  const [brokerApiKey, setBrokerApiKey] = useState(readStored(BROKER_API_KEY_STORAGE));
+  const [brokerApiSecret, setBrokerApiSecret] = useState(readStored(BROKER_API_SECRET_STORAGE));
+  const [brokerAccessToken, setBrokerAccessToken] = useState(readStored(BROKER_ACCESS_TOKEN_STORAGE));
+  const [brokerBaseUrl, setBrokerBaseUrl] = useState(readStored(BROKER_BASE_URL_STORAGE));
+  const [brokerMode, setBrokerMode] = useState<"paper" | "live">(
+    (readStored(BROKER_MODE_STORAGE) as "paper" | "live") || "paper"
+  );
   const [voice, setVoice] = useState<VoiceOption>(initialVoice);
   const [mode, setMode] = useState<PersonalityMode>(initialMode);
   const [persona, setPersona] = useState<string | null>(initialPersona);
@@ -150,6 +165,13 @@ export function SettingsModal({
     event.preventDefault();
     const key = geminiKey.trim();
     if (!key) return;
+    // Persist broker keys to localStorage
+    writeStored(BROKER_TYPE_STORAGE, brokerType);
+    writeStored(BROKER_API_KEY_STORAGE, brokerApiKey.trim());
+    writeStored(BROKER_API_SECRET_STORAGE, brokerApiSecret.trim());
+    writeStored(BROKER_ACCESS_TOKEN_STORAGE, brokerAccessToken.trim());
+    writeStored(BROKER_BASE_URL_STORAGE, "");
+    writeStored(BROKER_MODE_STORAGE, brokerMode);
     onSave({
       geminiKey: key,
       voiceKey: voiceKey.trim(),
@@ -254,6 +276,89 @@ export function SettingsModal({
               Saved on this device. Reserved for future integration;
               not used yet.
             </p>
+          </div>
+
+          {/* Broker API Key for Trading */}
+          <div>
+            <label htmlFor="maya-broker-type" className={LABEL_CLASS}>
+              Broker (Trading)
+            </label>
+            <select
+              id="maya-broker-type"
+              value={brokerType}
+              onChange={(event) =>
+                setBrokerType(event.target.value as "zerodha" | "upstox" | "alpaca" | "paper")}
+              className={FIELD_CLASS}
+            >
+              <option value="paper">Paper Trading (No real money)</option>
+              <option value="zerodha">Zerodha (Kite Connect)</option>
+              <option value="upstox">Upstox</option>
+              <option value="alpaca">Alpaca</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="maya-broker-api-key" className={LABEL_CLASS}>
+              Broker API Key
+            </label>
+            <input
+              id="maya-broker-api-key"
+              type="password"
+              value={brokerApiKey}
+              onChange={(event) => setBrokerApiKey(event.target.value)}
+              placeholder="Paste your broker API key"
+              autoComplete="off"
+              spellCheck={false}
+              className={FIELD_CLASS}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="maya-broker-api-secret" className={LABEL_CLASS}>
+              Broker API Secret
+            </label>
+            <input
+              id="maya-broker-api-secret"
+              type="password"
+              value={brokerApiSecret}
+              onChange={(event) => setBrokerApiSecret(event.target.value)}
+              placeholder="Paste your broker API secret"
+              autoComplete="off"
+              spellCheck={false}
+              className={FIELD_CLASS}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="maya-broker-access-token" className={LABEL_CLASS}>
+              Access Token
+            </label>
+            <input
+              id="maya-broker-access-token"
+              type="password"
+              value={brokerAccessToken}
+              onChange={(event) => setBrokerAccessToken(event.target.value)}
+              placeholder="Paste your broker access token"
+              autoComplete="off"
+              spellCheck={false}
+              className={FIELD_CLASS}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="maya-broker-mode" className={LABEL_CLASS}>
+              Mode
+            </label>
+            <select
+              id="maya-broker-mode"
+              value={brokerMode}
+              onChange={(event) =>
+                setBrokerMode(event.target.value as "paper" | "live")}
+              className={FIELD_CLASS}
+            >
+              <option value="paper">Paper (Safe, no real money)</option>
+              <option value="live">Live (Real money)</option>
+            </select>
           </div>
 
           <div>
