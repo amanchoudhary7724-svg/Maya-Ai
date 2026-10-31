@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import type { Mood } from "../services/moodService";
 import idleImage from "../assets/character_full.png";
 import talkingImage from "../assets/character_talk.png";
 import idleVideo from "../assets/talking_Cut.mp4";
@@ -13,12 +14,32 @@ export interface TalkingAvatarProps {
   phase?: CharacterPhase;
   size?: CharacterSize;
   animationEnabled?: boolean;
+  /** Drives the behind-light colour and the breathing tempo. */
+  mood?: Mood;
 }
 
 const SIZE_HEIGHT: Record<CharacterSize, string> = {
   compact: "60vh",
   medium: "90vh",
   large: "100vh",
+};
+
+/** Behind-light hue per mood, so the stage reads Maya's tone at a glance. */
+const MOOD_GLOW: Record<Mood, string> = {
+  EXCITED: "bg-amber-400/30",
+  STRESSED: "bg-rose-400/25",
+  TIRED: "bg-indigo-400/25",
+  CALM: "bg-emerald-400/25",
+  NEUTRAL: "bg-cyan-500/15",
+};
+
+/** Breathing tempo per mood: a tired Maya visibly slows down. */
+const MOOD_BREATH: Record<Mood, string> = {
+  EXCITED: "2.2s",
+  STRESSED: "2.6s",
+  TIRED: "6.5s",
+  CALM: "4.8s",
+  NEUTRAL: "3.5s",
 };
 
 /* Video background matches page bg (#020b12) so edges blend in. */
@@ -34,6 +55,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
   phase = "idle",
   size = "medium",
   animationEnabled = true,
+  mood = "NEUTRAL",
 }) => {
   const [videoFailed, setVideoFailed] = useState(false);
   const reducedMotion =
@@ -86,12 +108,12 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
       {/* Soft light behind the character. */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute left-1/2 top-1/2 aspect-square w-[68%] max-w-[460px] -translate-x-1/2 -translate-y-1/2 rounded-full blur-[70px] transition-all duration-700 ${
+        className={`pointer-events-none absolute left-1/2 top-1/2 aspect-square w-[68%] max-w-[460px] -translate-x-1/2 -translate-y-1/2 rounded-full blur-[70px] transition-all duration-700 ${MOOD_GLOW[mood]} ${
           isSpeaking
-            ? "scale-110 bg-cyan-400/25"
+            ? "scale-110"
             : isListening
-              ? "scale-105 bg-emerald-400/20"
-              : "scale-100 bg-cyan-500/10"
+              ? "scale-105"
+              : "scale-100"
         }`}
       />
 
@@ -105,6 +127,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
         className={`relative flex h-full w-full items-center justify-center ${
           animationEnabled && !isSpeaking ? "maya-float" : ""
         }`}
+        style={{ animationDuration: MOOD_BREATH[mood] }}
       >
         {!showVideo ? (
           <div

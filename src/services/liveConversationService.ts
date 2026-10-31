@@ -26,7 +26,7 @@ import { audioStreamPlayer } from "./audioService";
 import { arrayBufferToBase64, decodePcmAudio } from "../utils/audioUtils";
 import { getSystemPrompt, getCurrentMode } from "./relationshipService";
 import { getGeminiApiKey } from "./geminiService";
-import { getActiveVocalMoodContext } from "./acousticMoodService";
+import { getMoodCue } from "./moodService";
 import {
   executeAndroidAction,
   type AssistantAction,
@@ -289,7 +289,7 @@ export class LiveConversation {
   stopMic(): void {
     if (this.micHandlers && this.session) {
       try {
-        const vocalCue = getActiveVocalMoodContext();
+        const vocalCue = getMoodCue();
         // Send acoustic mood cue before ending audio stream
         this.session.sendClientContent({
           turns: [

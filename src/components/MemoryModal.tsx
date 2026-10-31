@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import type { MemoryItem } from "../services/memoryService";
+import type { Mood, MoodLogEntry } from "../services/moodService";
 import { LABEL_CLASS, HINT_CLASS } from "./formClasses";
 
 export interface DelayTask {
@@ -8,8 +9,24 @@ export interface DelayTask {
   time: string;
 }
 
+const MOOD_LABEL: Record<Mood, string> = {
+  EXCITED: "Excited",
+  STRESSED: "Stressed",
+  TIRED: "Tired",
+  CALM: "Calm",
+  NEUTRAL: "Neutral",
+};
+
+const MOOD_CHIP: Record<Mood, string> = {
+  EXCITED: "rounded bg-amber-400/15 px-1.5 py-0.5 text-amber-300 border border-amber-400/25",
+  STRESSED: "rounded bg-rose-400/15 px-1.5 py-0.5 text-rose-300 border border-rose-400/25",
+  TIRED: "rounded bg-indigo-400/15 px-1.5 py-0.5 text-indigo-300 border border-indigo-400/25",
+  CALM: "rounded bg-emerald-400/15 px-1.5 py-0.5 text-emerald-300 border border-emerald-400/25",
+  NEUTRAL: "rounded bg-cyan-400/10 px-1.5 py-0.5 text-cyan-300 border border-cyan-400/25",
+};
+
 /**
- * Memory Bank modal: stored memories + Delay Task scheduling.
+ * Memory Bank modal: stored memories + today's mood + Delay Task scheduling.
  * Delay Task state lives in App so timers keep firing while the modal is
  * closed; this component is presentational.
  */
@@ -18,6 +35,7 @@ export function MemoryModal({
   onClose,
   onDeleteMemory,
   delay,
+  moodLog,
 }: {
   memories: MemoryItem[];
   onClose: () => void;
@@ -31,7 +49,17 @@ export function MemoryModal({
     onAdd: () => void;
     onRemove: (id: string) => void;
   };
+  /** Today's mood changes, oldest first. */
+  moodLog: MoodLogEntry[];
 }) {
+  const moodCounts = new Map<Mood, number>();
+  for (const entry of moodLog) {
+    moodCounts.set(entry.mood, (moodCounts.get(entry.mood) ?? 0) + 1);
+  }
+  const countsText = [...moodCounts.entries()]
+    .map(([mood, count]) => `${MOOD_LABEL[mood]} x${count}`)
+    .join(" · ");
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-start sm:justify-end sm:bg-black/40 sm:p-3 sm:pt-16 sm:pr-6"
@@ -90,6 +118,35 @@ export function MemoryModal({
             {memories.length} memories stored. Auto-extracted from
             conversation.
           </p>
+
+          {/* Mood History */}
+          <div className="mt-4 pt-4 border-t border-zinc-800">
+            <span className={LABEL_CLASS}>Mood History</span>
+            {moodLog.length === 0 ? (
+              <p className={HINT_CLASS}>Aaj ka mood abhi record nahi hua.</p>
+            ) : (
+              <>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {moodLog.slice(-12).map((entry) => (
+                    <span
+                      key={entry.at}
+                      className={`${MOOD_CHIP[entry.mood]} text-[10px] font-medium`}
+                    >
+                      {MOOD_LABEL[entry.mood]} ·{" "}
+                      {new Date(entry.at).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  ))}
+                </div>
+                <p className={HINT_CLASS}>
+                  {countsText} — {moodLog.length} mood change
+                  {moodLog.length === 1 ? "" : "s"} today.
+                </p>
+              </>
+            )}
+          </div>
 
           {/* Delay Task */}
           <div className="mt-4 pt-4 border-t border-zinc-800">

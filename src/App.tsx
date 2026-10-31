@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Check,
   Database,
@@ -50,6 +50,12 @@ import {
   type ReplyLanguage,
 } from "./services/relationshipService";
 import { getMemories, deleteMemory, detectAndSaveMemories } from "./services/memoryService";
+import {
+  getMood,
+  getTodayMoodLog,
+  recordUserText,
+  subscribeMood,
+} from "./services/moodService";
 import { stopSpokenAudio, unlockAudioPlayback } from "./utils/audioUtils";
 import { geminiPlayer } from "./services/geminiAudioPlayer";
 import { playInstantGreeting } from "./services/instantAudioCache";
@@ -276,6 +282,8 @@ export default function App() {
   const phaseRef = useRef<CharacterVisualState>("idle");
   // True from the first audible TTS packet until the reply finishes.
   const [isSpeaking, setIsSpeaking] = useState(false);
+  // One mood signal for the stage glow, the reply prompt and the TTS delivery.
+  const mood = useSyncExternalStore(subscribeMood, getMood);
 
   // Delay Task: persist across reloads and fire when their time passes.
   useEffect(() => {
@@ -898,6 +906,8 @@ export default function App() {
 
       // Persist any personal fact after the turn, off the speech path.
       setTimeout(() => detectAndSaveMemories(transcript), 0);
+      // What was said carries mood the mic cannot hear.
+      recordUserText(transcript);
 
       // Bare greetings never wait on a network round-trip.
       const greeting = getInstantLocalReply(transcript);
@@ -1163,6 +1173,8 @@ export default function App() {
     }
     // Typing/sending is a user gesture: unlock WebView audio here too.
     unlockAudioPlayback();
+    // What was typed carries mood the mic cannot hear.
+    recordUserText(text);
     setInterimTranscript("");
     if (duplexRef.current) stopDuplex();
     // Typed input ends the hands-free conversation loop.
@@ -1380,6 +1392,7 @@ export default function App() {
           isListening={phase === "listening"}
           phase={phase}
           animationEnabled={true}
+          mood={mood}
         />
       </main>
 
@@ -1421,6 +1434,7 @@ export default function App() {
           memories={getMemories()}
           onClose={() => setShowMemory(false)}
           onDeleteMemory={deleteMemory}
+          moodLog={getTodayMoodLog()}
           delay={{
             text: delayTaskText,
             time: delayTaskTime,

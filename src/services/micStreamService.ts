@@ -8,6 +8,7 @@
  */
 
 import { acousticMoodService } from "./acousticMoodService";
+import { syncMood } from "./moodService";
 
 const TARGET_RATE = 16000;
 /** One WebSocket frame per 100 ms: fast enough for VAD, cheap to send. */
@@ -236,6 +237,7 @@ export class MicStreamService {
   /** Buffers raw frames and emits one resampled chunk per 100 ms. */
   private push(samples: Float32Array): void {
     acousticMoodService.processAudioChunk(samples, this.inputRate);
+    syncMood();
     if (!this.onChunk) return;
 
     // Local barge-in detection: calculate RMS on raw 16kHz samples

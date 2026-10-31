@@ -1,4 +1,5 @@
 import { getFormattedMemoriesForPrompt } from "./memoryService";
+import { getMoodCue } from "./moodService";
 import {
   getSelfModificationConfig,
   buildPersonalityInstruction,
@@ -404,5 +405,5 @@ export function setCurrentMode(mode: RelationshipMode) {
  * This is exported so other services (like aiRouter) can use it.
  */
 export function buildSystemInstruction(mode: RelationshipMode): string {
-  return `${getSystemPrompt(mode)}\n\n${MAYA_SYSTEM_INSTRUCTION}`;
+  return `${getSystemPrompt(mode)}\n\n${getMoodCue()}\n\n${MAYA_SYSTEM_INSTRUCTION}`;
 }

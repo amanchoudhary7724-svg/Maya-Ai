@@ -1,3 +1,5 @@
+import { getMoodSummaryForPrompt } from "./moodService";
+
 export type MemoryCategory = "personal" | "preferences" | "work" | "device" | "family" | "routine" | "notes";
 
 export interface MemoryItem {
@@ -221,6 +223,8 @@ ${routineLines.join("\n")}
 
 Stored Permanent Facts:
 ${memoryLines.join("\n")}
+
+${getMoodSummaryForPrompt()}
 ========================================================================`;
 }
 

@@ -8,7 +8,18 @@ import {
   resetModifications,
 } from "./selfModificationService";
 import { legacyChatWithFailover, isGeminiQuotaError, type ChatTurnOptions } from "./aiRouter";
+import { getTtsStylePrefix } from "./moodService";
 import { decodePcmAudio } from "../utils/audioUtils";
+
+/**
+ * Gemini TTS takes delivery style from the prompt itself, so the current mood
+ * rides ahead of the sentence. NEUTRAL and CALM return "" and the request is
+ * sent untouched.
+ */
+function speakInMood(text: string): string {
+  const style = getTtsStylePrefix();
+  return style ? `${style} ${text}` : text;
+}
 
 export interface ChatHistoryMessage {
   sender: "user" | "maya";
@@ -244,7 +255,7 @@ export async function getMayaAudio(
     try {
       const response = await ai.models.generateContent({
         model,
-        contents: [{ parts: [{ text }] }],
+        contents: [{ parts: [{ text: speakInMood(text) }] }],
         config: {
           responseModalities: ["AUDIO"],
           speechConfig: {
@@ -301,7 +312,7 @@ export async function* streamMayaAudio(
       try {
         const stream = await ai.models.generateContentStream({
           model,
-          contents: [{ parts: [{ text }] }],
+          contents: [{ parts: [{ text: speakInMood(text) }] }],
           config: {
             responseModalities: ["AUDIO"],
             speechConfig: {

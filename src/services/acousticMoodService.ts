@@ -167,19 +167,3 @@ export class AcousticMoodService {
 }
 
 export const acousticMoodService = new AcousticMoodService();
-
-export function getActiveVocalMoodContext(): string {
-  const acousticMood = acousticMoodService.classifyAcousticMood();
-
-  switch (acousticMood) {
-    case "EXCITED":
-      return "[VOCAL_CUE: User voice pitch and energy are elevated. Sound lively, enthusiastic, and smile while speaking.]";
-    case "STRESSED":
-      return "[VOCAL_CUE: Rapid speech bursts with tight vocal strain detected. Be calm, reassuring, and concise.]";
-    case "TIRED":
-      return "[VOCAL_CUE: Low vocal energy and slow cadence detected. Soften voice delivery, speak warmly and slowly.]";
-    case "CALM":
-    default:
-      return "[VOCAL_CUE: Natural steady vocal dynamics. Standard friendly tone.]";
-  }
-}
