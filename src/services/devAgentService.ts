@@ -1,8 +1,8 @@
 import { GoogleGenAI } from "@google/genai";
 
-/** A full single-file app is long; the default 60s socket timeout truncates it. */
-const DEV_AGENT_TIMEOUT_MS = 120000;
-const DEV_AGENT_MAX_OUTPUT_TOKENS = 32768;
+/** A full single-file app is long; keep the socket timeout generous. */
+const DEV_AGENT_TIMEOUT_MS = 60000;
+const DEV_AGENT_MAX_OUTPUT_TOKENS = 8192;
 
 /**
  * Generates a production-grade, single-file full-stack web application using Gemini.
@@ -73,21 +73,22 @@ Start with <!DOCTYPE html> and end with </html>.
 
   onProgress?.("Generating full-stack web app with Maya Dev Agent...");
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DEV_AGENT_TIMEOUT_MS);
-
   try {
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash",
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      config: {
-        systemInstruction: systemPrompt,
-        temperature: 0.7,
-        topP: 0.9,
-        maxOutputTokens: DEV_AGENT_MAX_OUTPUT_TOKENS,
-        abortSignal: controller.signal,
-      },
-    });
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        config: {
+          systemInstruction: systemPrompt,
+          temperature: 0.7,
+          topP: 0.9,
+          maxOutputTokens: DEV_AGENT_MAX_OUTPUT_TOKENS,
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Website generation timed out")), DEV_AGENT_TIMEOUT_MS),
+      ),
+    ]);
 
     let html = response.text || "";
 
@@ -169,7 +170,5 @@ Start with <!DOCTYPE html> and end with </html>.
   } catch (error) {
     console.error("Website generation failed:", error);
     throw new Error(`Website generation failed: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    clearTimeout(timer);
   }
 }
