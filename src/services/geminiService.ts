@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { getCurrentMode, RelationshipMode } from "./relationshipService";
+import { getCurrentMode, type RelationshipMode } from "./relationshipService";
 import {
   mutatePrompt,
   mutateTheme,
@@ -13,12 +13,21 @@ import { decodePcmAudio } from "../utils/audioUtils";
 
 /**
  * Gemini TTS takes delivery style from the prompt itself, so the current mood
- * rides ahead of the sentence. NEUTRAL and CALM return "" and the request is
- * sent untouched.
+ * rides ahead of the sentence, followed by the chosen personality's voice.
  */
+const MODE_VOICE: Record<RelationshipMode, string> = {
+  assistant: "in a poised, respectful, composed voice",
+  girlfriend: "in a soft, affectionate, expressive voice",
+  teacher: "in a warm, patient, encouraging voice",
+  daughter: "in a bright, childlike, giggly voice",
+};
+
 function speakInMood(text: string): string {
-  const style = getTtsStylePrefix();
-  return style ? `${style} ${text}` : text;
+  const moodStyle = getTtsStylePrefix().replace(/:$/, "");
+  const style = [moodStyle, MODE_VOICE[getCurrentMode()]]
+    .filter(Boolean)
+    .join(", ");
+  return style ? `${style}: ${text}` : text;
 }
 
 export interface ChatHistoryMessage {

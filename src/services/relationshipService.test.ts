@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  buildSystemInstruction,
   getCurrentMode,
   getReplyLanguage,
   getSystemPrompt,
@@ -33,6 +34,32 @@ describe("personality mode", () => {
     expect(new Set([assistant, girlfriend, teacher]).size).toBe(3);
     expect(girlfriend).toContain("girlfriend");
     expect(teacher).toContain("teacher");
+  });
+});
+
+describe("emotional style per personality", () => {
+  it("wears the mood differently for every selectable mode", () => {
+    const [assistant, girlfriend, teacher, daughter] = [
+      buildSystemInstruction("assistant"),
+      buildSystemInstruction("girlfriend"),
+      buildSystemInstruction("teacher"),
+      buildSystemInstruction("daughter"),
+    ];
+    expect(new Set([assistant, girlfriend, teacher, daughter]).size).toBe(4);
+    expect(assistant).toContain("composed and professional");
+    expect(girlfriend).toContain("loud and unfiltered");
+    expect(teacher).toContain("nurturing");
+    expect(daughter).toContain("instant and big");
+  });
+
+  it("keeps the emotion block after the mood cue and before the action rules", () => {
+    const instruction = buildSystemInstruction("girlfriend");
+    const moodIndex = instruction.indexOf("[MOOD ADAPTER:");
+    const emotionIndex = instruction.indexOf("Emotional style:");
+    const actionsIndex = instruction.indexOf("Phone actions:");
+    expect(moodIndex).toBeGreaterThan(-1);
+    expect(emotionIndex).toBeGreaterThan(moodIndex);
+    expect(actionsIndex).toBeGreaterThan(emotionIndex);
   });
 });
 
