@@ -129,69 +129,59 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
         }`}
         style={{ animationDuration: MOOD_BREATH[mood] }}
       >
-        {/* PNG fallback — fades out when speaking so the talking video shows through */}
-        <img
-          src={isSpeaking ? talkingImage : idleImage}
-          alt=""
-          draggable={false}
-          decoding="async"
-          style={{ maxHeight: SIZE_HEIGHT[size] }}
-          className={`block h-auto w-auto max-w-none select-none object-contain transition-opacity duration-500 ${
-            isSpeaking ? "opacity-0" : "opacity-100"
-          }`}
-        />
+        {/* Idle breathing loop — always visible when not speaking */}
+        {showVideo && (
+          <video
+            ref={idleRef}
+            src={idleVideo}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+            aria-hidden="true"
+            tabIndex={-1}
+            onError={() => setVideoFailed(true)}
+            style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
+            className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
+              isSpeaking ? "z-0 opacity-0" : "z-10 opacity-100"
+            }`}
+            {...legacyPlaysInline}
+          />
+        )}
 
-        <div
-          className={`maya-character relative flex items-end justify-center ${
-            isSpeaking
-              ? "maya-speaking-glow"
-              : isListening
-                ? "maya-listening-glow"
-                : ""
-          }`}
-        >
-          {/* Idle breathing loop */}
-          {showVideo && (
-            <video
-              ref={idleRef}
-              src={idleVideo}
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="auto"
-              aria-hidden="true"
-              tabIndex={-1}
-              onError={() => setVideoFailed(true)}
-              style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
-              className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
-                isSpeaking ? "z-0 opacity-0" : "z-10 opacity-100"
-              }`}
-              {...legacyPlaysInline}
-            />
-          )}
+        {/* Talking loop — lip-sync + gestures from Talking_Full.mp4 */}
+        {showVideo && (
+          <video
+            ref={talkingRef}
+            src={talkingVideo}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+            aria-hidden="true"
+            tabIndex={-1}
+            onError={() => setVideoFailed(true)}
+            style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
+            className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
+              isSpeaking ? "z-10 opacity-100" : "z-0 opacity-0"
+            }`}
+            {...legacyPlaysInline}
+          />
+        )}
 
-          {/* Talking loop — lip-sync + gestures from talking.mp4 */}
-          {showVideo && (
-            <video
-              ref={talkingRef}
-              src={talkingVideo}
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="auto"
-              aria-hidden="true"
-              tabIndex={-1}
-              onError={() => setVideoFailed(true)}
-              style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
-              className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
-                isSpeaking ? "z-10 opacity-100" : "z-0 opacity-100"
-              }`}
-              {...legacyPlaysInline}
-            />
-          )}
-        </div>
+        {/* PNG fallback — only shown when video fails to load */}
+        {!showVideo && (
+          <img
+            src={isSpeaking ? talkingImage : idleImage}
+            alt=""
+            draggable={false}
+            decoding="async"
+            style={{ maxHeight: SIZE_HEIGHT[size] }}
+            className="block h-auto w-auto max-w-none select-none object-contain"
+          />
+        )}
       </div>
     </div>
   );
