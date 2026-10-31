@@ -170,7 +170,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
                 tabIndex={-1}
                 onError={() => setVideoFailed(true)}
                 style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
-                className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-[94vw] select-none object-contain transition-opacity duration-400 ${
+                className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
                   isSpeaking ? "z-10 opacity-100" : "z-0 opacity-0"
                 }`}
                 {...legacyPlaysInline}
