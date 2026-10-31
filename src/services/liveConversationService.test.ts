@@ -82,10 +82,11 @@ describe("LiveConversation", () => {
     const onText = vi.fn();
     const turn = live.respond("hello", { onStart, onText });
 
-    expect(session.sendClientContent).toHaveBeenCalledWith({
-      turns: [{ role: "user", parts: [{ text: "hello" }] }],
-      turnComplete: true,
-    });
+    // The mood cue rides with the turn, ahead of the user's words.
+    const payload = vi.mocked(session.sendClientContent).mock.calls[0][0];
+    expect(payload.turnComplete).toBe(true);
+    expect(payload.turns[0].parts[0].text).toContain("hello");
+    expect(payload.turns[0].parts[0].text).toContain("[MOOD ADAPTER:");
 
     handlers.onmessage({ serverContent: { outputTranscription: { text: "Haan" } } });
     handlers.onmessage({

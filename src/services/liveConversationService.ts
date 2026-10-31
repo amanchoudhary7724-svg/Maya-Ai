@@ -55,7 +55,7 @@ export const FAST_VOICE_CONFIG = {
  * cannot open a Live socket, so the socket uses the Live equivalents.
  */
 const LIVE_MODELS = [
-  "gemini-live-2.5-flash-preview",
+  "gemini-2.5-flash-native-audio-latest",
   "gemini-2.5-flash-native-audio-preview-09-2025",
 ];
 
@@ -248,8 +248,10 @@ export class LiveConversation {
       const timer = setTimeout(() => this.finish(false), FIRST_AUDIO_TIMEOUT_MS);
       this.turn = { handlers, resolve, transcript: "", timer, started: false };
       try {
+        // The mood rides with the text turn the same way the HTTP path appends
+        // it, so typed chat keeps mood-aware replies on the fast socket.
         session.sendClientContent({
-          turns: [{ role: "user", parts: [{ text }] }],
+          turns: [{ role: "user", parts: [{ text: `${getMoodCue()}\n${text}` }] }],
           turnComplete: true,
         });
       } catch (error) {
@@ -340,7 +342,13 @@ export class LiveConversation {
           config: {
             responseModalities: [Modality.AUDIO],
             temperature: FAST_VOICE_CONFIG.generationConfig.temperature,
-            maxOutputTokens: FAST_VOICE_CONFIG.generationConfig.maxOutputTokens,
+            // The HTTP cap of 100 leaves this native-audio model with ZERO
+            // output (empty turn, immediate fall back to HTTP every time) —
+            // audio needs a real budget, the prompt still keeps turns short.
+            maxOutputTokens: 4096,
+            // Thinking streamed ~5s of reasoning text before the first audio
+            // sample, blowing the 1.5s first-audio budget on every turn.
+            thinkingConfig: { thinkingBudget: 0 },
             systemInstruction: {
               parts: [
                 {
@@ -432,6 +440,12 @@ export class LiveConversation {
     if (turn && content.outputTranscription?.text) {
       turn.transcript += content.outputTranscription.text;
       turn.handlers.onText?.(turn.transcript);
+      // The server is talking; the audio chunk follows the transcript, so
+      // give it a fresh first-audio window instead of timing out mid-turn.
+      if (!turn.started) {
+        clearTimeout(turn.timer);
+        turn.timer = setTimeout(() => this.finish(false), FIRST_AUDIO_TIMEOUT_MS);
+      }
     } else if (mic && content.outputTranscription?.text) {
       const micTurn = (this.micTurn ??= { transcript: "", started: false });
       micTurn.transcript += content.outputTranscription.text;

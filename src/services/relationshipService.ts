@@ -392,6 +392,9 @@ export function getSystemPrompt(mode: RelationshipMode): string {
     replyLanguage === "auto" ? "" : REPLY_LANGUAGE_OVERRIDES[replyLanguage],
     REPLY_STYLE,
     persona ? `${PERSONA_WRAPPER}\n${PERSONAS[persona]}` : "",
+    // Every prompt builder (HTTP and the Live socket) inherits how this
+    // personality wears its moods; the mood itself is appended per turn.
+    EMOTIONAL_STYLE[mode],
     dynamicConfig.customSystemPromptPatch || "",
     buildPersonalityInstruction(),
     getFormattedMemoriesForPrompt(),
@@ -421,5 +424,5 @@ export function setCurrentMode(mode: RelationshipMode) {
  * This is exported so other services (like aiRouter) can use it.
  */
 export function buildSystemInstruction(mode: RelationshipMode): string {
-  return `${getSystemPrompt(mode)}\n\n${getMoodCue()}\n\n${EMOTIONAL_STYLE[mode]}\n\n${MAYA_SYSTEM_INSTRUCTION}`;
+  return `${getSystemPrompt(mode)}\n\n${getMoodCue()}\n\n${MAYA_SYSTEM_INSTRUCTION}`;
 }

@@ -52,14 +52,16 @@ describe("emotional style per personality", () => {
     expect(daughter).toContain("instant and big");
   });
 
-  it("keeps the emotion block after the mood cue and before the action rules", () => {
+  it("keeps the emotion in the prompt, with the live mood cue before the action rules", () => {
     const instruction = buildSystemInstruction("girlfriend");
-    const moodIndex = instruction.indexOf("[MOOD ADAPTER:");
     const emotionIndex = instruction.indexOf("Emotional style:");
+    const moodIndex = instruction.indexOf("[MOOD ADAPTER:");
     const actionsIndex = instruction.indexOf("Phone actions:");
-    expect(moodIndex).toBeGreaterThan(-1);
-    expect(emotionIndex).toBeGreaterThan(moodIndex);
-    expect(actionsIndex).toBeGreaterThan(emotionIndex);
+    expect(emotionIndex).toBeGreaterThan(-1);
+    expect(moodIndex).toBeGreaterThan(emotionIndex);
+    expect(actionsIndex).toBeGreaterThan(moodIndex);
+    // The Live socket prompt is built from getSystemPrompt alone.
+    expect(getSystemPrompt("girlfriend")).toContain("Emotional style:");
   });
 });
 
