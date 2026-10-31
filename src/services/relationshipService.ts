@@ -263,6 +263,12 @@ mutationType options:
 - ADD_MACRO: parameters { triggerPhrase: string, steps: Array<{action, target?, payload?}> }
 - RESET: parameters {} — restores factory settings
 Always provide a natural Hinglish confirmationVoice describing what you changed.
+
+Website builder tool (build_website):
+You can build a complete website for the user using the build_website function.
+Use it when the user asks you to create a website, web page, portfolio, gym site, e-commerce site, or any web application.
+parameters: { topic: string (what the website is about), style?: string (design style or requirements) }
+Always provide a natural Hinglish confirmation after the website is built.
 `.trim();
 
 /**

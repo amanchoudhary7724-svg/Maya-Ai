@@ -93,16 +93,28 @@ function sleep(ms: number): Promise<void> {
 
 /** Converts Google GenAI tool format to OpenAI-compatible ToolDefinition */
 function convertGoogleToolsToOpenAI(googleTools: any[]): ToolDefinition[] {
-  return googleTools.flatMap((tool) =>
-    tool.functionDeclarations?.map((fd: any) => ({
+  return googleTools.flatMap((tool) => {
+    // If tool has functionDeclarations, map each one
+    if (tool.functionDeclarations) {
+      return tool.functionDeclarations.map((fd: any) => ({
+        type: "function" as const,
+        function: {
+          name: fd.name,
+          description: fd.description,
+          parameters: fd.parameters,
+        },
+      }));
+    }
+    // Otherwise, treat the tool itself as a function declaration
+    return {
       type: "function" as const,
       function: {
-        name: fd.name,
-        description: fd.description,
-        parameters: fd.parameters,
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
       },
-    })) ?? []
-  );
+    };
+  });
 }
 
 /** Retry configuration */
