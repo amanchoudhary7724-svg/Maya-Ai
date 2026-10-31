@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import type { Mood } from "../services/moodService";
 import idleImage from "../assets/character_talk.png";
 import talkingImage from "../assets/character_talk.png";
-import idleVideo from "../assets/talking_Cut.mp4";
 import talkingVideo from "../assets/Talking_Full.mp4";
 
 export type CharacterSize = "compact" | "medium" | "large";
@@ -64,36 +63,27 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const showVideo = animationEnabled && !videoFailed && !reducedMotion;
 
-  const idleRef = useRef<HTMLVideoElement>(null);
   const talkingRef = useRef<HTMLVideoElement>(null);
 
+  /** Play talking video only when Maya speaks; otherwise stay still. */
   useEffect(() => {
-    if (!showVideo) {
-      idleRef.current?.pause();
-      talkingRef.current?.pause();
-      return;
-    }
-    const idle = idleRef.current;
+    if (!showVideo || !talkingRef.current) return;
     const talking = talkingRef.current;
 
     if (isSpeaking) {
-      if (talking) {
-        try {
-          talking.currentTime = 0;
-        } catch {
-          // ignore
-        }
-        void talking.play()?.catch(() => {});
-      }
-      idle?.pause();
-    } else {
-      talking?.pause();
       try {
         talking.currentTime = 0;
       } catch {
         // ignore
       }
-      void idle?.play()?.catch(() => {});
+      void talking.play()?.catch(() => {});
+    } else {
+      talking.pause();
+      try {
+        talking.currentTime = 0;
+      } catch {
+        // ignore
+      }
     }
   }, [isSpeaking, showVideo]);
 
@@ -129,29 +119,20 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
         }`}
         style={{ animationDuration: MOOD_BREATH[mood] }}
       >
-        {/* Idle breathing loop — always visible when not speaking */}
-        {showVideo && (
-          <video
-            ref={idleRef}
-            src={idleVideo}
-            autoPlay
-            muted
-            loop
-            playsInline
-            preload="auto"
-            aria-hidden="true"
-            tabIndex={-1}
-            onError={() => setVideoFailed(true)}
-            style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
-            className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
-              isSpeaking ? "z-0 opacity-0" : "z-10 opacity-100"
-            }`}
-            {...legacyPlaysInline}
+        {/* When idle: still PNG image — no movement, completely still */}
+        {!isSpeaking && (
+          <img
+            src={idleImage}
+            alt=""
+            draggable={false}
+            decoding="async"
+            style={{ maxHeight: SIZE_HEIGHT[size] }}
+            className="block h-auto w-auto max-w-none select-none object-contain"
           />
         )}
 
         {/* Talking loop — lip-sync + gestures from Talking_Full.mp4 */}
-        {showVideo && (
+        {showVideo && isSpeaking && (
           <video
             ref={talkingRef}
             src={talkingVideo}
@@ -164,9 +145,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
             tabIndex={-1}
             onError={() => setVideoFailed(true)}
             style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
-            className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 ${
-              isSpeaking ? "z-10 opacity-100" : "z-0 opacity-0"
-            }`}
+            className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 z-10`}
             {...legacyPlaysInline}
           />
         )}
