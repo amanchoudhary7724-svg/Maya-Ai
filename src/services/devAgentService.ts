@@ -76,7 +76,7 @@ Start with <!DOCTYPE html> and end with </html>.
   try {
     const response = await Promise.race([
       ai.models.generateContent({
-        model: "gemini-2.5-flash",
+        model: "gemini-3.8-flash",
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         config: {
           systemInstruction: systemPrompt,

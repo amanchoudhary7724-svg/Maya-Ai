@@ -36,7 +36,7 @@ import { runAgentLoop } from "./agentLoopService";
 
 /** Conversational speed settings for voice turns. */
 export const FAST_VOICE_CONFIG = {
-  model: "gemini-2.5-flash",
+  model: "gemini-3.8-flash",
   generationConfig: {
     temperature: 0.7,
     maxOutputTokens: 100, // Keep turns concise, expressive and punchy for live voice
