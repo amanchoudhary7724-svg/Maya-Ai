@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import type { Mood } from "../services/moodService";
 import idleImage from "../assets/character_full.png";
 import talkingImage from "../assets/character_talk.png";
+import idleVideo from "../assets/talking_Cut.mp4";
+import talkingVideo from "../assets/talking.mp4";
 
 export type CharacterSize = "compact" | "medium" | "large";
 export type CharacterPhase = "idle" | "listening" | "processing" | "speaking";
@@ -56,37 +58,14 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
   mood = "NEUTRAL",
 }) => {
   const [videoFailed, setVideoFailed] = useState(false);
-  // Videos are large (~2.3 MB each); lazy-load them after mount so the app
-  // opens instantly with the PNG instead of waiting on video downloads.
-  const [idleVideoSrc, setIdleVideoSrc] = useState<string | null>(null);
-  const [talkingVideoSrc, setTalkingVideoSrc] = useState<string | null>(null);
   const reducedMotion =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const showVideo =
-    animationEnabled && !videoFailed && !reducedMotion && !!idleVideoSrc && !!talkingVideoSrc;
+  const showVideo = animationEnabled && !videoFailed && !reducedMotion;
 
   const idleRef = useRef<HTMLVideoElement>(null);
   const talkingRef = useRef<HTMLVideoElement>(null);
-
-  useEffect(() => {
-    if (!idleVideoSrc || !talkingVideoSrc) {
-      const loadVideos = async () => {
-        try {
-          const [idleMod, talkingMod] = await Promise.all([
-            import("../assets/talking_Cut.mp4"),
-            import("../assets/talking.mp4"),
-          ]);
-          setIdleVideoSrc(String(idleMod.default));
-          setTalkingVideoSrc(String(talkingMod.default));
-        } catch {
-          setVideoFailed(true);
-        }
-      };
-      void loadVideos();
-    }
-  }, [idleVideoSrc, talkingVideoSrc]);
 
   useEffect(() => {
     if (!showVideo) {
@@ -150,7 +129,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
         }`}
         style={{ animationDuration: MOOD_BREATH[mood] }}
       >
-        {/* PNG is always shown immediately (172 KB); video overlays on top when ready. */}
+        {/* PNG fallback — fades out when speaking so the talking video shows through */}
         <img
           src={isSpeaking ? talkingImage : idleImage}
           alt=""
@@ -175,7 +154,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
           {showVideo && (
             <video
               ref={idleRef}
-              src={idleVideoSrc}
+              src={idleVideo}
               autoPlay
               muted
               loop
@@ -196,7 +175,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
           {showVideo && (
             <video
               ref={talkingRef}
-              src={talkingVideoSrc}
+              src={talkingVideo}
               autoPlay
               muted
               loop
