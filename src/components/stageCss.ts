@@ -150,6 +150,42 @@ export const STAGE_CSS = `
 .maya-wave span:nth-child(3) { animation-delay: 0.3s; }
 .maya-wave span:nth-child(4) { animation-delay: 0.45s; }
 
+/* Mood on screen: a colour wash toward the edges of the stage (clear in the
+   middle so the character stays untouched), the floor pool hue, and how fast
+   the speaking glow pulses. Driven by .maya-mood-* on the app root. */
+.maya-mood-excited::after,
+.maya-mood-stressed::after,
+.maya-mood-tired::after,
+.maya-mood-calm::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+.maya-mood-excited::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(251, 191, 36, 0.16) 100%);
+}
+.maya-mood-stressed::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(244, 63, 94, 0.16) 100%);
+}
+.maya-mood-tired::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(99, 102, 241, 0.18) 100%);
+}
+.maya-mood-calm::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(52, 211, 153, 0.12) 100%);
+}
+
+.maya-mood-excited .maya-floor-pool { background-color: rgba(251, 191, 36, 0.18); }
+.maya-mood-stressed .maya-floor-pool { background-color: rgba(244, 63, 94, 0.16); }
+.maya-mood-tired .maya-floor-pool { background-color: rgba(99, 102, 241, 0.18); }
+.maya-mood-calm .maya-floor-pool { background-color: rgba(52, 211, 153, 0.14); }
+
+.maya-mood-excited .maya-speaking-glow { animation-duration: 1.1s; }
+.maya-mood-stressed .maya-speaking-glow { animation-duration: 1.3s; }
+.maya-mood-tired .maya-speaking-glow { animation-duration: 3.4s; }
+.maya-mood-calm .maya-speaking-glow { animation-duration: 2.6s; }
+
 @media (prefers-reduced-motion: reduce) {
   .maya-wave span,
   .maya-mic-active { animation: none; }

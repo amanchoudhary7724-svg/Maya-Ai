@@ -29,6 +29,7 @@ describe("mood-driven replies", () => {
   it("lets a typed mood override the silent microphone", () => {
     recordUserText("Bahut khush hoon aaj, kya baat hai!");
     expect(getMood()).toBe("EXCITED");
+    expect(getMoodCue()).toContain("[MOOD ADAPTER: EXCITED]");
     expect(getMoodCue()).toContain("elevated");
     expect(getTtsStylePrefix()).not.toBe("");
   });
@@ -47,6 +48,8 @@ describe("mood log", () => {
     expect(log[log.length - 1].mood).toBe("TIRED");
     expect(getMoodSummaryForPrompt()).toContain("TIRED");
     expect(getMoodSummaryForPrompt()).toContain("Right now he sounds TIRED");
+    expect(getMoodSummaryForPrompt()).toContain("Path:");
+    expect(getMoodSummaryForPrompt()).toContain("acknowledge it in one short warm line");
   });
 
   it("notifies subscribers only when the mood actually changes", () => {
@@ -65,10 +68,11 @@ describe("mood log", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
-  it("drops the voice-style hint for a settled mood", () => {
+  it("keeps a settled, unhurried delivery for a calm mood", () => {
     recordUserText("Theek hai, abhi calm hoon");
     expect(getMood()).toBe("CALM");
-    expect(getTtsStylePrefix()).toBe("");
-    expect(getMoodCue()).toContain("Standard friendly tone");
+    expect(getTtsStylePrefix()).toContain("unhurried");
+    expect(getMoodCue()).toContain("[MOOD ADAPTER: CALM]");
+    expect(getMoodCue()).toContain("no over-the-top energy");
   });
 });

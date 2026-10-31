@@ -120,7 +120,7 @@ export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
       {/* Floor pool */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-[18%] left-1/2 h-16 w-[60%] max-w-[380px] -translate-x-1/2 rounded-[100%] bg-cyan-400/10 blur-2xl"
+        className="maya-floor-pool pointer-events-none absolute bottom-[18%] left-1/2 h-16 w-[60%] max-w-[380px] -translate-x-1/2 rounded-[100%] bg-cyan-400/10 blur-2xl"
       />
 
       <div

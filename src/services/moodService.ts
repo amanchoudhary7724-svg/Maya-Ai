@@ -37,24 +37,31 @@ const TEXT_RULES: Array<[Mood, RegExp]> = [
   ["CALM", /\b(theek hai|thik hai|okay|fine|shanti|calm|relax|good night|sab sahi)\b|[😌🙂]/i],
 ];
 
-/** Delivery hints the TTS reads as a style instruction; empty means default. */
+/** Delivery hints the TTS reads as a style instruction; NEUTRAL stays default. */
 const TTS_STYLE: Record<Mood, string> = {
-  EXCITED: "Say this with bright, energetic excitement:",
-  STRESSED: "Say this in a calm, reassuring, grounded voice:",
-  TIRED: "Say this softly, slowly and warmly:",
-  CALM: "",
+  EXCITED: "Say this with bright, energetic excitement and a smile in your voice:",
+  STRESSED: "Say this in a warm, calm, reassuring voice that grounds the listener:",
+  TIRED: "Say this softly, slowly and warmly, as if winding down at night:",
+  CALM: "Say this in an easy, unhurried, friendly tone:",
   NEUTRAL: "",
 };
 
+/**
+ * The tag vocabulary matches FAST_VOICE_CONFIG, which already tells the model
+ * never to read `[MOOD ADAPTER: ...]` aloud — so the cue can be blunt about
+ * how to behave instead of hinting.
+ */
 const MOOD_CUE: Record<Mood, string> = {
   EXCITED:
-    "[VOCAL_CUE: User voice pitch and energy are elevated. Sound lively, enthusiastic, and smile while speaking.]",
+    "[MOOD ADAPTER: EXCITED] User's voice is elevated and he is enjoying this. Match the energy: be lively and playful, celebrate with him ('Arre waah!', 'Ekdum jhakaas!'), keep sentences quick, and never bring the mood down.",
   STRESSED:
-    "[VOCAL_CUE: Rapid speech bursts with tight vocal strain detected. Be calm, reassuring, and concise.]",
+    "[MOOD ADAPTER: STRESSED] User sounds tense or upset. Lead with empathy — acknowledge what he is feeling in one warm line before answering, keep the reply short and grounded, reassure instead of lecturing, and no jokes at his expense.",
   TIRED:
-    "[VOCAL_CUE: Low vocal energy and slow cadence detected. Soften voice delivery, speak warmly and slowly.]",
-  CALM: "[VOCAL_CUE: Natural steady vocal dynamics. Standard friendly tone.]",
-  NEUTRAL: "[VOCAL_CUE: Natural steady vocal dynamics. Standard friendly tone.]",
+    "[MOOD ADAPTER: TIRED] User is low-energy or sleepy. Warm and slow: soften your delivery, keep replies to a line or two, offer to take work off him rather than asking him to do things, and never sound demanding.",
+  CALM:
+    "[MOOD ADAPTER: CALM] User is settled. Keep a standard friendly tone — easy, natural, companionable, no over-the-top energy.",
+  NEUTRAL:
+    "[MOOD ADAPTER: CASUAL] Standard friendly tone — crisp, natural, warm, witty.",
 };
 
 let textOverride: Mood | null = null;
@@ -154,5 +161,14 @@ export function getMoodSummaryForPrompt(): string {
   const pattern = [...counts.entries()]
     .map(([mood, count]) => `${mood} x${count}`)
     .join(", ");
-  return `=== SIR KA MOOD PATTERN TODAY ===\nToday so far: ${pattern}. Right now he sounds ${getMood()}. Match your tone to this — push him up if it is low, and do not be loud when he is tired.`;
+  // Collapses repeats: "Tired -> Stressed -> Excited" reads as a story, a
+  // raw list of 40 timestamps does not.
+  const path = entries
+    .map((entry) => entry.mood)
+    .filter((mood, index, all) => index === 0 || mood !== all[index - 1])
+    .join(" -> ");
+  const now = getMood();
+  return `=== SIR KA MOOD PATTERN TODAY ===
+Today so far: ${pattern} (${entries.length} mood changes). Path: ${path}. Right now he sounds ${now}.
+If his mood shifted recently, acknowledge it in one short warm line (for example: "Thak gaye the na, ab energy aa gayi?") and then match your tone to how he sounds now — lift him up if it is low, stay gentle when he is tired.`;
 }

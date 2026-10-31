@@ -1346,7 +1346,9 @@ export default function App() {
           : "Tap the mic or type below");
 
   return (
-    <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#000000] text-white select-none">
+    <div
+      className={`relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#000000] text-white select-none maya-mood-${mood.toLowerCase()}`}
+    >
       <style>{STAGE_CSS}</style>
 
       {/* Atmosphere: soft blue light, dark navy base, sparse stars. */}
