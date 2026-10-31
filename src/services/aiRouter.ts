@@ -150,10 +150,10 @@ export interface ChatTurnOptions {
  * completely; 2.5 Pro needs a small floor; 3.x uses a thinking level.
  */
 export function fastThinkingConfig(model: string): ThinkingConfig {
-  if (!model.startsWith("gemini-2.5")) {
-    return { thinkingLevel: ThinkingLevel.MINIMAL };
+  if (model.startsWith("gemini-2.5")) {
+    return { thinkingBudget: model.includes("pro") ? 128 : 0 };
   }
-  return { thinkingBudget: model.includes("pro") ? 128 : 0 };
+  return {};
 }
 
 type GeminiTurn = { role: "user" | "model"; parts: Array<{ text: string }> };
