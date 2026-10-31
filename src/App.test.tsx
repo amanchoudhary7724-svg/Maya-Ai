@@ -180,7 +180,7 @@ describe("App stage", () => {
     expect(getMayaResponseStream).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(streamMayaAudio).toHaveBeenCalledWith(
-        expect.stringMatching(/Hey|Hello|Batao|plan|help|karna|chal/),
+        expect.stringMatching(/Hello|Namaste|Maya hoon/),
         undefined,
         "Aoede"
       )
@@ -201,7 +201,7 @@ describe("App stage", () => {
 
     await waitFor(() =>
       expect(playInstantGreeting).toHaveBeenCalledWith(
-        expect.stringMatching(/Hey|Hello|Batao|plan|help|karna|chal/),
+        expect.stringMatching(/Hello|Namaste|Maya hoon/),
         expect.any(Function)
       )
     );

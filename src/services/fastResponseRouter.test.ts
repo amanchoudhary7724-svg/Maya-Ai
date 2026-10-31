@@ -15,4 +15,11 @@ describe("getInstantLocalReply", () => {
       expect(getInstantLocalReply(text)).toBeNull();
     }
   );
+
+  it("varies the reply across repeated greetings", () => {
+    const replies = new Set(
+      Array.from({ length: 6 }, () => getInstantLocalReply("hi"))
+    );
+    expect(replies.size).toBeGreaterThan(1);
+  });
 });
