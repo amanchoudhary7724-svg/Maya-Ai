@@ -342,10 +342,9 @@ export class LiveConversation {
           config: {
             responseModalities: [Modality.AUDIO],
             temperature: FAST_VOICE_CONFIG.generationConfig.temperature,
-            // The HTTP cap of 100 leaves this native-audio model with ZERO
-            // output (empty turn, immediate fall back to HTTP every time) —
-            // audio needs a real budget, the prompt still keeps turns short.
-            maxOutputTokens: 4096,
+            // Voice turns must be short: 1-2 sentences max. 4096 lets the
+            // model ramble, blowing the first-audio budget on every turn.
+            maxOutputTokens: 500,
             // Thinking streamed ~5s of reasoning text before the first audio
             // sample, blowing the 1.5s first-audio budget on every turn.
             thinkingConfig: { thinkingBudget: 0 },
