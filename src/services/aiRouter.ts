@@ -368,6 +368,12 @@ async function callNvidia(
 }
 
 /**
+ * Quieter Gemini models tried in order when the requested one 5xx's
+ * ("high demand"). Each is a known-good model for new API keys.
+ */
+const GEMINI_FALLBACK_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash"];
+
+/**
  * Main entry point. Tries Gemini first; on quota exhaustion (429), falls back
  * to NVIDIA NIM so Maya keeps answering.
  */
@@ -386,6 +392,22 @@ export async function executeWithFailover(
   try {
     return await callGemini(messages, tools, onDelta, turn);
   } catch (err: any) {
+    // Gemini 5xx (overload): the same model will likely still be down, so
+    // retry once on a quieter model before giving up on Gemini entirely.
+    if (isRetryableError(err) && !isGeminiQuotaError(err) && !isPermanentError(err)) {
+      for (const fallback of GEMINI_FALLBACK_MODELS) {
+        if (fallback === turn?.model) continue;
+        console.warn(
+          `[MAYA AI] Gemini ${turn?.model ?? "default"} unavailable; trying ${fallback}.`
+        );
+        try {
+          return await callGemini(messages, tools, onDelta, { ...turn, model: fallback });
+        } catch (fallbackErr: any) {
+          if (isGeminiQuotaError(fallbackErr)) break;
+        }
+      }
+    }
+
     // Only fall back to NVIDIA on quota exhaustion; everything else surfaces.
     if (!isGeminiQuotaError(err)) throw err;
     if (!isProviderConfigured("nvidia")) throw err;
