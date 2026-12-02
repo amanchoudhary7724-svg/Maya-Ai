@@ -1,5 +1,7 @@
 node_modules/
 build/
+!src/build/
+!src/build/*.ts
 dist/
 android/app/src/main/assets/public/
 coverage/

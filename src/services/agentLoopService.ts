@@ -54,7 +54,6 @@ function compactScreenElements(rawElements: any[]): any[] {
     const isClickable = el.isClickable === true || el.clickable === true;
     const isEditable = el.isEditable === true || el.editable === true;
 
-    // Keep nodes with readable text, desc, or interactive triggers
     if (text || desc || id || isClickable || isEditable) {
       compact.push({
         id: id || undefined,
@@ -72,16 +71,24 @@ function compactScreenElements(rawElements: any[]): any[] {
   return compact;
 }
 
+export interface AgentCallOptions {
+  onProgress?: (stepDesc: string) => void;
+  onConfirm?: (actionDesc: string) => Promise<boolean>;
+}
+
 /**
- * Resilient, non-blocking TypeScript agent loop that takes a user goal
- * (e.g., "Send Hi to Rahul on WhatsApp"), inspects screen state, plans,
- * and executes multi-step automation actions (safeguarded to max 5 steps).
+ * Resilient, non-blocking TypeScript agent loop that takes a user goal,
+ * inspects screen state, plans, and executes multi-step automation actions
+ * with strict safety, consecutive failure detection, and screen state verification.
  */
 export async function runAgentLoop(
   goal: string,
-  onProgress?: (stepDesc: string) => void
+  options?: AgentCallOptions | ((stepDesc: string) => void)
 ): Promise<boolean> {
-  const result = await executeDeviceTask(goal, onProgress);
+  const onProgress = typeof options === "function" ? options : options?.onProgress;
+  const onConfirm = typeof options === "object" ? options?.onConfirm : undefined;
+
+  const result = await executeDeviceTask(goal, { onProgress, onConfirm });
   return result.success;
 }
 
@@ -90,8 +97,11 @@ export async function runAgentLoop(
  */
 export async function executeDeviceTask(
   goal: string,
-  onProgress?: (stepDesc: string) => void
+  options?: AgentCallOptions
 ): Promise<AgentLoopResult> {
+  const onProgress = options?.onProgress;
+  const onConfirm = options?.onConfirm;
+
   if (!isNativeAndroid()) {
     console.warn("[MayaAgent] Agent loop requires Android native runtime.");
     return {
@@ -104,6 +114,8 @@ export async function executeDeviceTask(
   const deadline = Date.now() + TOTAL_TIMEOUT_MS;
   let stepCount = 0;
   const stepHistory: Array<{ step: number; action: string; target?: string; success: boolean }> = [];
+  let consecutiveFailures = 0;
+  let lastActionKey = "";
 
   console.log(`[MayaAgent] Starting autonomous agent loop for goal: "${goal}"`);
   onProgress?.(`Starting: "${goal}"`);
@@ -173,6 +185,14 @@ If the goal is achieved or no more actions are needed, return action "FINISH".`;
       console.log(`[MayaAgent] Step ${stepCount}:`, step);
 
       if (step.action === "FINISH") {
+        // Verify via step history that at least one successful step occurred before declaring FINISH
+        const hadSuccess = stepHistory.some((s) => s.success);
+        if (!hadSuccess && stepCount <= 1) {
+          console.warn("[MayaAgent] Model returned FINISH without performing any steps. Continuing verification.");
+          stepHistory.push({ step: stepCount, action: "FINISH_PREMATURE", success: false });
+          continue;
+        }
+
         console.log(`[MayaAgent] Goal "${goal}" achieved in ${stepCount} steps.`);
         onProgress?.("Task complete!");
         return {
@@ -182,14 +202,27 @@ If the goal is achieved or no more actions are needed, return action "FINISH".`;
         };
       }
 
+      // Consequential action confirmation check
+      const isConsequential = ["TYPE", "OPEN_APP"].includes(step.action) ||
+        (step.target && /send|call|upload|delete|pay/i.test(step.target));
+      if (isConsequential && onConfirm) {
+        const confirmed = await onConfirm(step.description || `Execute ${step.action} on ${step.target || "screen"}?`);
+        if (!confirmed) {
+          return {
+            success: false,
+            message: "Task cancelled by user confirmation check.",
+            stepsExecuted: stepCount,
+          };
+        }
+      }
+
       // 3. Dispatch action safely
       let actionSuccess = false;
       try {
         switch (step.action) {
           case "OPEN_APP":
             if (step.target) {
-              await launchApp(step.target);
-              actionSuccess = true;
+              actionSuccess = await launchApp(step.target);
             }
             break;
 
@@ -249,15 +282,37 @@ If the goal is achieved or no more actions are needed, return action "FINISH".`;
         console.warn(`[MayaAgent] Action execution error at step ${stepCount}:`, err);
       }
 
+      // 4. Verify screen state after action
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const postElements = await getScreenElements();
+      const postCompact = compactScreenElements(postElements);
+      const screenChanged = JSON.stringify(postCompact) !== JSON.stringify(compactElements);
+
+      const effectiveSuccess = actionSuccess || screenChanged;
+
       stepHistory.push({
         step: stepCount,
         action: step.action,
         target: step.target,
-        success: actionSuccess,
+        success: effectiveSuccess,
       });
 
-      // Brief non-blocking settle delay for UI transition
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      // Consecutive failure detection
+      const currentActionKey = `${step.action}:${step.target || ""}`;
+      if (currentActionKey === lastActionKey && !effectiveSuccess) {
+        consecutiveFailures++;
+        if (consecutiveFailures >= 2) {
+          console.warn(`[MayaAgent] Aborting: action "${currentActionKey}" failed 2 consecutive times.`);
+          return {
+            success: false,
+            message: `Stopped: repeated failure on action ${step.action} (${step.target || ""}).`,
+            stepsExecuted: stepCount,
+          };
+        }
+      } else {
+        consecutiveFailures = 0;
+        lastActionKey = currentActionKey;
+      }
     } catch (stepErr) {
       console.error(`[MayaAgent] Fatal error during step ${stepCount}:`, stepErr);
       stepHistory.push({ step: stepCount, action: "STEP_ERROR", success: false });

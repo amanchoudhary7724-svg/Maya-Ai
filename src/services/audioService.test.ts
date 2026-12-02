@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AudioStreamPlayer } from "./audioService";
+import { AudioStreamPlayer, START_DELAY_SECONDS } from "./audioService";
 
 class FakeBuffer {
   duration: number;
@@ -104,8 +104,9 @@ describe("AudioStreamPlayer", () => {
 
     const ctx = FakeAudioContext.instances[0];
     expect(onStart).toHaveBeenCalledTimes(2);
-    expect(ctx.sources[0].startedAt).toBeCloseTo(10.01);
-    expect(ctx.sources[1].startedAt).toBeCloseTo(10.01 + 4 / 24000);
+    const firstStart = 10 + START_DELAY_SECONDS;
+    expect(ctx.sources[0].startedAt).toBeCloseTo(firstStart);
+    expect(ctx.sources[1].startedAt).toBeCloseTo(firstStart + 4 / 24000);
 
     const channel = (ctx.sources[0].buffer as FakeBuffer).channel;
     expect(channel[0]).toBeCloseTo(-1);

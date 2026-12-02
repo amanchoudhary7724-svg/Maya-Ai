@@ -14,7 +14,8 @@ interface MayaNativeMicPluginInterface {
   addListener(eventName: 'onTurnComplete', listenerFunc: (data: { reason: string }) => void): Promise<any>;
 }
 
-const MayaNativeMic = registerPlugin<MayaNativeMicPluginInterface>('MayaNativeMic');
+const MayaNativeMic = ((globalThis as any).__mayaNativeMicPlugin ??=
+  registerPlugin<MayaNativeMicPluginInterface>('MayaNativeMic'));
 
 let isInitialized = false;
 

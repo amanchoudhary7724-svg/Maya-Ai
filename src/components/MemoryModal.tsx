@@ -11,6 +11,14 @@ export interface DelayTask {
 
 const MOOD_LABEL: Record<Mood, string> = {
   EXCITED: "Excited",
+  FLIRTY: "Flirty",
+  CARING: "Caring",
+  EMOTIONAL: "Emotional",
+  HAPPY: "Happy",
+  SAD: "Sad",
+  ANGRY: "Angry",
+  PLAYFUL: "Playful",
+  CONFUSED: "Confused",
   STRESSED: "Stressed",
   TIRED: "Tired",
   CALM: "Calm",
@@ -19,6 +27,14 @@ const MOOD_LABEL: Record<Mood, string> = {
 
 const MOOD_CHIP: Record<Mood, string> = {
   EXCITED: "rounded bg-amber-400/15 px-1.5 py-0.5 text-amber-300 border border-amber-400/25",
+  FLIRTY: "rounded bg-fuchsia-400/15 px-1.5 py-0.5 text-fuchsia-300 border border-fuchsia-400/25",
+  CARING: "rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300 border border-rose-500/25",
+  EMOTIONAL: "rounded bg-violet-500/15 px-1.5 py-0.5 text-violet-300 border border-violet-500/25",
+  HAPPY: "rounded bg-emerald-400/15 px-1.5 py-0.5 text-emerald-300 border border-emerald-400/25",
+  SAD: "rounded bg-violet-400/15 px-1.5 py-0.5 text-violet-300 border border-violet-400/25",
+  ANGRY: "rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300 border border-rose-500/25",
+  PLAYFUL: "rounded bg-fuchsia-400/15 px-1.5 py-0.5 text-fuchsia-300 border border-fuchsia-400/25",
+  CONFUSED: "rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300 border border-amber-500/25",
   STRESSED: "rounded bg-rose-400/15 px-1.5 py-0.5 text-rose-300 border border-rose-400/25",
   TIRED: "rounded bg-indigo-400/15 px-1.5 py-0.5 text-indigo-300 border border-indigo-400/25",
   CALM: "rounded bg-emerald-400/15 px-1.5 py-0.5 text-emerald-300 border border-emerald-400/25",

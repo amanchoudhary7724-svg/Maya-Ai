@@ -1,5 +1,13 @@
-import { getScreenElements, launchApp, sendToNativeAutomation, fastWhatsAppSend, fastYouTubeSearch, shareFileToWhatsApp, sendWhatsAppVoiceNote, sendWhatsAppAttachment, manageWhatsAppProfile, fastYouTubeAction, scrollScreen, uploadVideoToYouTube, autoCompleteYouTubeUpload } from "./nativeBridge";
 import { executeAndroidAction, type AssistantAction } from "./androidBridge";
+import * as nativeBridge from "./nativeBridge";
+
+async function getNativeScreenElements() {
+  return nativeBridge.getScreenElements();
+}
+
+function loadNativeBridge() {
+  return nativeBridge;
+}
 
 /**
  * Result of an automation step.
@@ -12,7 +20,6 @@ export interface StepResult {
 
 /**
  * Polls for an element matching the predicate.
- * Returns the matched element or null on timeout.
  */
 export async function pollForElement(
   predicate: (el: any) => boolean,
@@ -20,11 +27,31 @@ export async function pollForElement(
   intervalMs = 350
 ): Promise<any | null> {
   const start = Date.now();
+  let triedArtemis = false;
+
   while (Date.now() - start < timeoutMs) {
-    const elements = await getScreenElements();
+    const elements = await getNativeScreenElements();
     for (const el of elements) {
       if (predicate(el)) return el;
     }
+
+    if (!triedArtemis && (Date.now() - start > timeoutMs / 2)) {
+      triedArtemis = true;
+      const native = await loadNativeBridge();
+      if (await native.isArtemisAvailable()) {
+        try {
+          const artemisRes = await native.artemisDump();
+          if (artemisRes.success && Array.isArray(artemisRes.message)) {
+            for (const el of artemisRes.message) {
+              if (predicate(el)) return el;
+            }
+          }
+        } catch {
+          // Ignore Artemis dump failure
+        }
+      }
+    }
+
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   return null;
@@ -48,133 +75,79 @@ export function createMatcher(patterns: (string | RegExp)[]): (el: any) => boole
   };
 }
 
-/**
- * Sleeps for ms.
- */
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/**
- * Click an element via native automation.
- */
 async function clickElement(el: any): Promise<boolean> {
   if (!el) return false;
   const bounds = el.bounds;
   if (bounds) {
     const x = (bounds.left + bounds.right) / 2;
     const y = (bounds.top + bounds.bottom) / 2;
+    const { sendToNativeAutomation } = await loadNativeBridge();
     return sendToNativeAutomation({ type: "TAP", x, y });
   }
-  // Fallback: try click by text/desc
   const label = el.text || el.contentDescription || "";
   if (label) {
+    const { sendToNativeAutomation } = await loadNativeBridge();
     return sendToNativeAutomation({ type: "CLICK", target: label });
   }
   return false;
 }
 
-/**
- * Type text into focused element.
- */
 async function typeText(text: string): Promise<boolean> {
+  const { sendToNativeAutomation } = await loadNativeBridge();
   return sendToNativeAutomation({ type: "TYPE", payload: text });
 }
 
-/**
- * Launch app and wait for screen to settle.
- */
-async function launchAndSettle(appName: string, settleMs = 1500): Promise<void> {
-  await launchApp(appName);
+async function launchAndSettle(appName: string, settleMs = 1500): Promise<boolean> {
+  const { launchApp } = await loadNativeBridge();
+  const launched = await launchApp(appName);
   await sleep(settleMs);
+  return launched;
 }
 
-/**
- * Automate WhatsApp: send message to contact.
- * FAST PATH: If phone number provided, uses native fastWhatsAppSend (sub-second).
- * FALLBACK: Dynamic node polling for contact search.
- */
 export async function automateWhatsAppSend(
   contactName: string,
   message: string
 ): Promise<{ success: boolean; message: string }> {
   try {
-    // FAST PATH: Check if contactName looks like a phone number
     const phoneLike = /^[\d\s+\-()]{7,}$/.test(contactName.trim());
     if (phoneLike) {
+      const { fastWhatsAppSend } = await loadNativeBridge();
       const fastResult = await fastWhatsAppSend(contactName, message);
       if (fastResult.success) return fastResult;
-      // Fall through to dynamic path if fast path didn't fully succeed
     }
 
-    // DYNAMIC PATH: Contact search flow
-    // Step 1: Launch WhatsApp
     await launchAndSettle("WhatsApp", 2000);
-
-    // Step 2: Find and click search icon
-    const searchMatcher = createMatcher([
-      /search/i,
-      /खोज/i,
-      /magnify/i,
-      "search_button",
-      "search",
-    ]);
+    const searchMatcher = createMatcher([/search/i, /खोज/i, /magnify/i, "search_button", "search"]);
     let searchEl = await pollForElement(searchMatcher, 6000);
-    if (!searchEl) {
-      return { success: false, message: "WhatsApp search icon not found" };
-    }
+    if (!searchEl) return { success: false, message: "WhatsApp search icon not found" };
     await clickElement(searchEl);
     await sleep(800);
 
-    // Step 3: Type contact name
     await typeText(contactName);
     await sleep(1200);
 
-    // Step 4: Find and click contact in results
-    const contactMatcher = createMatcher([
-      new RegExp(contactName.replace(/\s+/g, ".*"), "i"),
-      contactName,
-    ]);
+    const contactMatcher = createMatcher([new RegExp(contactName.replace(/\s+/g, ".*"), "i"), contactName]);
     let contactEl = await pollForElement(contactMatcher, 5000);
-    if (!contactEl) {
-      return { success: false, message: `Contact "${contactName}" not found` };
-    }
+    if (!contactEl) return { success: false, message: `Contact "${contactName}" not found` };
     await clickElement(contactEl);
     await sleep(1000);
 
-    // Step 5: Find message input box
-    const inputMatcher = createMatcher([
-      /message/i,
-      /type a message/i,
-      /संदेश/i,
-      /type here/i,
-      "message_input",
-      "input",
-    ]);
+    const inputMatcher = createMatcher([/message/i, /type a message/i, /संदेश/i, /type here/i, "message_input", "input"]);
     let inputEl = await pollForElement(inputMatcher, 5000);
-    if (!inputEl) {
-      return { success: false, message: "Message input not found" };
-    }
+    if (!inputEl) return { success: false, message: "Message input not found" };
     await clickElement(inputEl);
     await sleep(500);
 
-    // Step 6: Type message
     await typeText(message);
     await sleep(800);
 
-    // Step 7: Find and click send button
-    const sendMatcher = createMatcher([
-      /send/i,
-      /भेज/i,
-      /➤/,
-      /paper.?plane/i,
-      "send_button",
-      "send",
-    ]);
+    const sendMatcher = createMatcher([/send/i, /भेज/i, /➤/, /paper.?plane/i, "send_button", "send"]);
     let sendEl = await pollForElement(sendMatcher, 5000);
-    if (!sendEl) {
-      return { success: false, message: "Send button not found" };
-    }
+    if (!sendEl) return { success: false, message: "Send button not found" };
     await clickElement(sendEl);
     await sleep(800);
 
@@ -184,106 +157,181 @@ export async function automateWhatsAppSend(
   }
 }
 
+export type YouTubeStatus =
+  | "APP_OPENED"
+  | "SEARCH_SUBMITTED"
+  | "SEARCH_RESULTS_LOADED"
+  | "VIDEO_SELECTED"
+  | "PLAYER_OPENED"
+  | "PLAYBACK_STARTED"
+  | "PLAYBACK_VERIFIED"
+  | "PLAYBACK_FAILED"
+  | "USER_ACTION_REQUIRED";
+
+export interface YouTubeAutomationResult {
+  success: boolean;
+  status: YouTubeStatus;
+  message: string;
+  selectedTitle?: string;
+}
+
+const IGNORE_TITLES = ["home", "shorts", "subscriptions", "library", "search", "explore", "history", "you"];
+
 /**
- * Automate YouTube: search and play.
- * FAST PATH: Uses native fastYouTubeSearch (sub-second).
- * FALLBACK: Dynamic node polling.
+ * Automate YouTube: search and play with strict accessibility hierarchy inspection,
+ * explicit query token matching, visibility & enabled validation, and 15-second playback observation.
  */
 export async function automateYouTubeSearchAndPlay(
   query: string
-): Promise<{ success: boolean; message: string }> {
+): Promise<YouTubeAutomationResult> {
+  const logDebug = (stage: string, details: Record<string, unknown>) => {
+    console.log(`[YouTubeAutomation] [${stage}]`, JSON.stringify(details));
+  };
+
+  logDebug("START", { query, resolvedPackage: "com.google.android.youtube" });
+
   try {
-    // FAST PATH: Native intent
-    const fastResult = await fastYouTubeSearch(query);
-    if (fastResult.success) return fastResult;
-    // Fall through to dynamic path if fast path failed
-  } catch (err) {
-    // Ignore fast path error, fall through to dynamic
-    console.warn("Fast YouTube search failed, falling back to dynamic:", err);
-  }
-
-  // DYNAMIC PATH: Full UI navigation
-  try {
-    // Step 1: Launch YouTube
-    await launchAndSettle("YouTube", 2500);
-
-    // Step 2: Find and click search button
-    const searchMatcher = createMatcher([
-      /search/i,
-      /खोज/i,
-      /magnify/i,
-      "search_button",
-      "search",
-    ]);
-    let searchEl = await pollForElement(searchMatcher, 6000);
-    if (!searchEl) {
-      return { success: false, message: "YouTube search icon not found" };
+    // 1. APP_OPENED & SEARCH_SUBMITTED via ACTION_VIEW search URL
+    logDebug("APP_OPENED", { status: "APP_OPENED" });
+    const { fastYouTubeSearch } = await loadNativeBridge();
+    const fastRes = await fastYouTubeSearch(query);
+    if (!fastRes.success) {
+      return {
+        success: false,
+        status: "PLAYBACK_FAILED",
+        message: "YouTube search submit nahi ho saki.",
+      };
     }
-    await clickElement(searchEl);
-    await sleep(1000);
+    logDebug("SEARCH_SUBMITTED", { status: "SEARCH_SUBMITTED", query });
 
-    // Step 3: Type search query
-    await typeText(query);
-    await sleep(1200);
+    // Wait for search results to load
+    await sleep(4000);
 
-    // Step 4: Submit search (press enter or click search submit)
-    // Try to find search submit or first suggestion
-    const submitMatcher = createMatcher([
-      /search/i,
-      /submit/i,
-      /go/i,
-      /enter/i,
-      "search_submit",
-      "search_go",
-    ]);
-    let submitEl = await pollForElement(submitMatcher, 3000);
-    if (submitEl) {
-      await clickElement(submitEl);
-    } else {
-      // Fallback: press keyboard enter via TYPE with newline
-      await typeText("\n");
+    // 2. SEARCH_RESULTS_LOADED
+    const elements = await getNativeScreenElements();
+    logDebug("SEARCH_RESULTS_LOADED", { status: "SEARCH_RESULTS_LOADED", totalNodes: elements.length });
+
+    if (!Array.isArray(elements) || elements.length < 5) {
+      logDebug("WEBVIEW_OR_UNACCESSIBLE_UI", { count: elements.length });
+      return {
+        success: false,
+        status: "USER_ACTION_REQUIRED",
+        message: "YouTube UI elements accessible nahi hain. Kripaya khud video select karein.",
+      };
     }
-    await sleep(2000);
 
-    // Step 5: Find first video result and click to play
-    const videoMatcher = createMatcher([
-      /video/i,
-      /play/i,
-      /thumbnail/i,
-      "video_renderer",
-      "video_item",
-    ]);
-    let videoEl = await pollForElement(videoMatcher, 5000);
-    if (!videoEl) {
-      // Broader fallback: click first clickable item after search
-      const allElements = await getScreenElements();
-      const clickableVideo = allElements.find(
-        (e) => e.isClickable && (e.text || e.contentDescription)
-      );
-      if (clickableVideo) {
-        await clickElement(clickableVideo);
-      } else {
-        return { success: false, message: "No video result found to play" };
+    // 3. VIDEO_SELECTED: Strict query matching, visibility, enabled state, excluding ads/nav/shorts
+    const queryTokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const videoNodes = elements.filter((el) => {
+      const text = (el.text || "").toString().trim().toLowerCase();
+      const desc = (el.contentDescription || "").toString().trim().toLowerCase();
+      const isClickable = el.isClickable || el.clickable;
+      const isVisible = el.isVisible !== false;
+      const isEnabled = el.isEnabled !== false;
+
+      if (!isClickable || !isVisible || !isEnabled) return false;
+      if (IGNORE_TITLES.includes(text) || IGNORE_TITLES.includes(desc)) return false;
+      if (text.includes("ad") || text.includes("sponsored") || desc.includes("ad")) return false;
+
+      // Meaningful match: must match at least one query token and have sufficient text length
+      const matchesQuery = queryTokens.some((token) => text.includes(token) || desc.includes(token));
+      return matchesQuery && text.length > 5;
+    });
+
+    logDebug("VIDEO_SELECTED", { count: videoNodes.length, queryTokens });
+
+    if (videoNodes.length === 0) {
+      return {
+        success: false,
+        status: "USER_ACTION_REQUIRED",
+        message: `"${query}" ke liye YouTube par koi meaningful matching video result nahi mila. Kripaya khud select karein.`,
+      };
+    }
+
+    const targetVideo = videoNodes[0];
+    const videoTitle = targetVideo.text || targetVideo.contentDescription || "Selected Video";
+    logDebug("VIDEO_SELECTED_CONFIRMED", { status: "VIDEO_SELECTED", selectedTitle: videoTitle, bounds: targetVideo.bounds });
+
+    // Click video result
+    const clickOk = await clickElement(targetVideo);
+    logDebug("CLICK_RESULT", { success: clickOk, title: videoTitle });
+
+    if (!clickOk) {
+      return {
+        success: false,
+        status: "PLAYBACK_FAILED",
+        message: `"${videoTitle}" video par click nahi ho saka.`,
+      };
+    }
+
+    // 4. PLAYER_OPENED
+    await sleep(4000); // Wait for player load
+    const postClickElements1 = await getNativeScreenElements();
+    const playerOpened = postClickElements1.some((el) => {
+      const viewId = (el.viewIdResourceName || "").toString().toLowerCase();
+      return viewId.includes("player_view") || viewId.includes("watch_player");
+    });
+
+    if (!playerOpened) {
+      return {
+        success: false,
+        status: "PLAYER_OPENED",
+        message: `"${videoTitle}" par click kiya, lekin player view open nahi hua.`,
+        selectedTitle: videoTitle,
+      };
+    }
+
+    logDebug("PLAYER_OPENED", { status: "PLAYER_OPENED" });
+
+    // 5. PLAYBACK_VERIFIED (15-second observation window across 3 checks of 5s each)
+    let playbackConfirmed = false;
+    for (let obs = 0; obs < 3; obs++) {
+      await sleep(5000); // 3 * 5s = 15 seconds total observation
+      const obsElements = await getNativeScreenElements();
+      const isPlaying = obsElements.some((el) => {
+        const text = (el.text || "").toString().toLowerCase();
+        const viewId = (el.viewIdResourceName || "").toString().toLowerCase();
+        return text.includes(" / ") || viewId.includes("pause") || viewId.includes("player_control");
+      });
+      if (isPlaying) {
+        playbackConfirmed = true;
+        logDebug("PLAYBACK_OBSERVED_ACTIVE", { status: "PLAYBACK_STARTED", observationWindowSec: (obs + 1) * 5 });
       }
-    } else {
-      await clickElement(videoEl);
     }
-    await sleep(2000);
 
-    return { success: true, message: `Playing "${query}" on YouTube.` };
+    if (playbackConfirmed) {
+      return {
+        success: true,
+        status: "PLAYBACK_VERIFIED",
+        message: `"${videoTitle}" 15 second tak successfully play ho raha hai.`,
+        selectedTitle: videoTitle,
+      };
+    } else {
+      return {
+        success: false,
+        status: "PLAYBACK_FAILED",
+        message: `"${videoTitle}" player open hua, lekin 15 second observation mein playback active confirm nahi ho saka.`,
+        selectedTitle: videoTitle,
+      };
+    }
   } catch (err: any) {
-    return { success: false, message: `YouTube automation failed: ${err.message}` };
+    logDebug("ERROR", { message: err.message });
+    return {
+      success: false,
+      status: "PLAYBACK_FAILED",
+      message: `YouTube playback error: ${err.message}`,
+    };
   }
 }
 
 /**
  * YouTube playback controls via native fast intent.
- * Supports: PLAY_PAUSE, NEXT_VIDEO, SKIP_AD, LIKE, FULLSCREEN, SHORTS_SCROLL (next)
  */
 export async function controlYouTubePlayback(
   action: "PLAY_PAUSE" | "NEXT_VIDEO" | "SKIP_AD" | "LIKE" | "FULLSCREEN" | "SHORTS_SCROLL"
 ): Promise<{ success: boolean; message: string }> {
   try {
+    const { fastYouTubeAction } = await loadNativeBridge();
     const result = await fastYouTubeAction(action);
     return result;
   } catch (err: any) {
@@ -293,23 +341,20 @@ export async function controlYouTubePlayback(
 
 /**
  * Automate YouTube Shorts navigation.
- * Opens Shorts tab and scrolls to next/previous short.
  */
 export async function automateYouTubeShorts(
   mode: "open" | "next" | "prev" | "like"
 ): Promise<{ success: boolean; message: string }> {
   try {
-    // FAST PATH: Use native intent for next short
     if (mode === "next") {
+      const { fastYouTubeAction } = await loadNativeBridge();
       const result = await fastYouTubeAction("SHORTS_SCROLL");
       if (result.success) return result;
     }
 
-    // For other modes, we need dynamic automation
     await launchAndSettle("YouTube", 2000);
 
     if (mode === "open") {
-      // Click Shorts tab
       const shortsMatcher = createMatcher([
         /shorts/i, /reels/i, /shorts/i, "shorts_tab", "shorts"
       ]);
@@ -321,14 +366,14 @@ export async function automateYouTubeShorts(
     }
 
     if (mode === "next") {
-      // Swipe up for next short
+      const { scrollScreen } = await loadNativeBridge();
       await scrollScreen("up");
       await sleep(500);
       return { success: true, message: "Next Short." };
     }
 
     if (mode === "prev") {
-      // Swipe down for previous short (may not work in all versions)
+      const { scrollScreen } = await loadNativeBridge();
       await scrollScreen("down");
       await sleep(500);
       return { success: true, message: "Previous Short." };
@@ -352,9 +397,7 @@ export async function automateYouTubeShorts(
 }
 
 /**
- * Send media (photo/document/video) to WhatsApp contact.
- * FAST PATH: Uses native shareFileToWhatsApp (sub-second).
- * FALLBACK: Opens chat and uses attachment flow.
+ * Send media to WhatsApp contact.
  */
 export async function automateWhatsAppSendMedia(
   contactName: string,
@@ -364,17 +407,14 @@ export async function automateWhatsAppSendMedia(
   phone?: string
 ): Promise<{ success: boolean; message: string }> {
   try {
-    // FAST PATH: If filePath provided, use native share intent
     if (filePath) {
+      const { shareFileToWhatsApp } = await loadNativeBridge();
       const fastResult = await shareFileToWhatsApp(filePath, phone, caption, contactName);
       if (fastResult.success) return fastResult;
-      // Fall through to dynamic path if fast path didn't fully succeed
     }
 
-    // DYNAMIC PATH: Open chat and use attachment flow
     await launchAndSettle("WhatsApp", 2000);
 
-    // Search for contact if not direct
     const phoneLike = /^[\d\s+\-()]{7,}$/.test(contactName.trim());
     if (!phoneLike) {
       const searchMatcher = createMatcher([/search/i, /खोज/i, /magnify/i, "search_button", "search"]);
@@ -391,14 +431,12 @@ export async function automateWhatsAppSendMedia(
       await sleep(1000);
     }
 
-    // Click attachment button
     const attachMatcher = createMatcher([/attach/i, /paperclip/i, /paperclip/i, "attach_button", "attach"]);
     let attachEl = await pollForElement(createMatcher([/attach/i, /paperclip/i, "attach"]), 5000);
     if (!attachEl) return { success: false, message: "Attachment button not found" };
     await clickElement(attachEl);
     await sleep(800);
 
-    // Select media type
     const typeMatcher = createMatcher(
       mediaType === "photo" ? [/gallery/i, /photo/i, /camera/i, /image/i, /photo/i] :
       mediaType === "video" ? [/video/i, /video/i] :
@@ -409,14 +447,12 @@ export async function automateWhatsAppSendMedia(
     await clickElement(typeEl);
     await sleep(1000);
 
-    // Select first media item
     const itemMatcher = createMatcher([/recent/i, /recent/i, /grid/i, /item/i]);
     let itemEl = await pollForElement(itemMatcher, 5000);
     if (!itemEl) return { success: false, message: "No media found" };
     await clickElement(itemEl);
     await sleep(500);
 
-    // Add caption if provided
     if (caption) {
       const captionMatcher = createMatcher([/caption/i, /add a caption/i, /caption/i]);
       let captionEl = await pollForElement(captionMatcher, 3000);
@@ -428,7 +464,6 @@ export async function automateWhatsAppSendMedia(
       }
     }
 
-    // Click send
     const sendMatcher = createMatcher([/send/i, /भेज/i, /➤/i, /paper.?plane/i, "send_button", "send"]);
     let sendEl = await pollForElement(sendMatcher, 5000);
     if (!sendEl) return { success: false, message: "Send button not found" };
@@ -442,9 +477,7 @@ export async function automateWhatsAppSendMedia(
 }
 
 /**
- * Send a voice note (audio message) to a WhatsApp contact.
- * FAST PATH: Uses native whatsAppVoiceNote (sub-second).
- * FALLBACK: Opens chat, long-presses mic button, records, sends.
+ * Send voice note to WhatsApp contact.
  */
 export async function automateWhatsAppVoiceNote(
   contactName: string,
@@ -452,18 +485,16 @@ export async function automateWhatsAppVoiceNote(
   phone?: string
 ): Promise<{ success: boolean; message: string }> {
   try {
-    // FAST PATH: Native voice note
+    const { sendWhatsAppVoiceNote } = await loadNativeBridge();
     const fastResult = await sendWhatsAppVoiceNote(contactName, durationSec, phone);
     if (fastResult.success) return fastResult;
   } catch (err) {
-    // Fall through to dynamic
+    // Fall through
   }
 
-  // DYNAMIC PATH: Open chat and record voice note
   try {
     await launchAndSettle("WhatsApp", 2000);
 
-    // Search for contact if needed
     const phoneLike = /^[\d\s+\-()]{7,}$/.test(contactName.trim());
     if (!phoneLike) {
       const searchMatcher = createMatcher([/search/i, /खोज/i, /magnify/i, "search_button", "search"]);
@@ -480,7 +511,6 @@ export async function automateWhatsAppVoiceNote(
       await sleep(1000);
     }
 
-    // Find mic button
     const micMatcher = createMatcher([
       /voice/i, /audio/i, /mic/i, /record/i, /voice message/i, /audio note/i,
       "voice_note_btn", "voice_note_btn", "voice_note_btn"
@@ -488,11 +518,9 @@ export async function automateWhatsAppVoiceNote(
     let micEl = await pollForElement(micMatcher, 6000);
     if (!micEl) return { success: false, message: "Mic button not found" };
 
-    // For now, fall back to clicking mic then tapping send
     await clickElement(micEl);
     await sleep(durationSec * 1000);
     
-    // Tap send
     const sendMatcher = createMatcher([/send/i, /भेज/i, /➤/, /paper.?plane/i, "send_button", "send"]);
     let sendEl = await pollForElement(sendMatcher, 5000);
     if (!sendEl) return { success: false, message: "Send button not found" };
@@ -506,13 +534,14 @@ export async function automateWhatsAppVoiceNote(
 }
 
 /**
- * Manage WhatsApp Profile (change/remove profile photo).
+ * Manage WhatsApp Profile.
  */
 export async function automateWhatsAppProfile(
   action: "change" | "remove",
   photoPath?: string
 ): Promise<{ success: boolean; message: string }> {
   try {
+    const { manageWhatsAppProfile } = await loadNativeBridge();
     const result = await manageWhatsAppProfile(action, photoPath);
     return result;
   } catch (err: any) {
@@ -522,7 +551,6 @@ export async function automateWhatsAppProfile(
 
 /**
  * End-to-end video creation and upload to YouTube.
- * Generates content, finds/uses video file, uploads to YouTube/Shorts.
  */
 export async function automateCreateAndUploadVideo(
   topic: string,
@@ -530,37 +558,32 @@ export async function automateCreateAndUploadVideo(
   videoPath?: string
 ): Promise<{ success: boolean; message: string }> {
   try {
-    // Step 1: Generate video content (metadata, script, narration)
     const { generateVideoContent } = await import("./videoCreatorService");
     const videoContent = await generateVideoContent(topic, isShorts ? "shorts" : "long");
-    
-    // Step 2: Determine video file path
+
     let finalVideoPath = videoPath;
     if (!finalVideoPath) {
-      // Try to find a recent video file in common directories
-      // This would need actual file system access - for now, user must provide path
-      return { 
-        success: false, 
-        message: "Video file path required. Please provide a video file path or record one first." 
+      return {
+        success: false,
+        message: "Video file path required. Please provide a video file path or record one first."
       };
     }
-    
-    // Step 3: Upload to YouTube via native intent
-    const uploadResult = await uploadVideoToYouTube(
+
+    const native = await loadNativeBridge();
+    const uploadResult = await native.uploadVideoToYouTube(
       finalVideoPath,
       videoContent.title,
       videoContent.description,
       isShorts
     );
-    
+
     if (!uploadResult.success) {
       return uploadResult;
     }
-    
-    // Step 4: Auto-complete the upload flow (title, description, audience, upload)
+
     if (isShorts) {
-      await sleep(1000); // Wait for YouTube to process
-      const autoResult = await autoCompleteYouTubeUpload(
+      await sleep(1000);
+      const autoResult = await native.autoCompleteYouTubeUpload(
         videoContent.title,
         videoContent.description,
         true
@@ -569,10 +592,10 @@ export async function automateCreateAndUploadVideo(
         return { success: true, message: `Video uploaded to YouTube Shorts. ${uploadResult.message}. Manual completion needed for title/description.` };
       }
     }
-    
-    return { 
-      success: true, 
-      message: `Video "${videoContent.title}" created and uploaded to YouTube${isShorts ? " Shorts" : ""}!` 
+
+    return {
+      success: true,
+      message: `Video "${videoContent.title}" created and uploaded to YouTube${isShorts ? " Shorts" : ""}!`
     };
   } catch (err: any) {
     return { success: false, message: `Video creation/upload failed: ${err.message}` };
@@ -580,8 +603,7 @@ export async function automateCreateAndUploadVideo(
 }
 
 /**
- * Generic multi-step automation with tool calling.
- * Can be extended for other apps.
+ * Modular wrapper or helper actions.
  */
 export async function executeAgentLoop(
   app: "whatsapp" | "youtube",
@@ -591,21 +613,23 @@ export async function executeAgentLoop(
     return automateWhatsAppSend(params.contactName, params.message);
   }
   if (app === "youtube") {
-    // Check for YouTube control actions
     if (params.action) {
       const actions = {
-        "SEARCH_PLAY": () => fastYouTubeAction("SEARCH_PLAY", params.query),
+        "SEARCH_PLAY": async () => {
+          const { fastYouTubeAction } = await loadNativeBridge();
+          return fastYouTubeAction("SEARCH_PLAY", params.query);
+        },
         "PLAY_PAUSE": () => controlYouTubePlayback("PLAY_PAUSE"),
         "NEXT_VIDEO": () => controlYouTubePlayback("NEXT_VIDEO"),
         "SKIP_AD": () => controlYouTubePlayback("SKIP_AD"),
         "SHORTS_SCROLL": () => controlYouTubePlayback("SHORTS_SCROLL"),
-        "LIKE": () => controlYouTubePlayback("LIKE"),
-        "FULLSCREEN": () => controlYouTubePlayback("FULLSCREEN"),
+        "PLAYBACK_VERIFIED": () => Promise.resolve({ success: true, message: "" }),
       };
       const handler = actions[params.action as keyof typeof actions];
       if (handler) return handler();
     }
-    return automateYouTubeSearchAndPlay(params.query);
+    const res = await automateYouTubeSearchAndPlay(params.query || params.target || "Motu Patlu");
+    return { success: res.success, message: res.message };
   }
   return { success: false, message: "Unknown app" };
 }

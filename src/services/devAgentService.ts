@@ -1,8 +1,8 @@
-import { GoogleGenAI } from "@google/genai";
-
 /** A full single-file app is long; keep the socket timeout generous. */
 const DEV_AGENT_TIMEOUT_MS = 60000;
 const DEV_AGENT_MAX_OUTPUT_TOKENS = 8192;
+
+import { GoogleGenAI } from "@google/genai";
 
 /**
  * Generates a production-grade, single-file full-stack web application using Gemini.

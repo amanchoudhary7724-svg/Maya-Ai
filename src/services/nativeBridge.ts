@@ -2,6 +2,7 @@
 // no-op on the web so the same bundle runs in the browser and in the APK.
 
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { resolveAppName, makeEntry, type AppCatalogEntry } from "./appResolver";
 
 export interface NativeAutomationAction {
   type: string;
@@ -13,7 +14,14 @@ export interface NativeAutomationAction {
 }
 
 interface MayaAutomationPlugin {
-  executeAction(action: NativeAutomationAction): Promise<Record<string, any> | void>;
+  executeAction(action: NativeAutomationAction): Promise<Record<string, any> | null>;
+  launchAppAndVerify(options: { target: string }): Promise<{
+    success: boolean;
+    verified: boolean;
+    packageName: string | null;
+    message: string;
+  }>;
+  getInstalledApps(): Promise<{ apps: Array<{ label: string; packageName: string }> }>;
   dumpScreenHierarchy(): Promise<{ success: boolean; elements: any[]; nodes: any[]; error?: string }>;
   clickNodeByText(options: { target: string }): Promise<{ success: boolean; target?: string; fallback?: boolean; error?: string }>;
   clickNodeById(options: { target: string }): Promise<{ success: boolean; id?: string; fallback?: boolean; error?: string }>;
@@ -53,34 +61,576 @@ interface MayaAutomationPlugin {
   toggleSpeakerphone(options: { enabled: boolean }): Promise<{ success: boolean; message: string }>;
   endCall(): Promise<{ success: boolean; message: string }>;
   getCallState(): Promise<{ success: boolean; speakerphoneOn: boolean; activeCall: boolean }>;
-  // Universal screen context
-  getForegroundAppContext(): Promise<{ packageName: string; activityName: string }>;
-  typeInCurrentScreen(options: { text: string }): Promise<{ success: boolean }>;
-  clickInCurrentScreen(options: { keywords: string[] }): Promise<{ success: boolean }>;
-  addListener(
-    eventName: "onWakeWord" | "onWhatsAppMessageReceived" | "onWhatsAppReplySent" | "onWhatsAppMediaReceived",
-    listenerFunc: (data: any) => void
-  ): Promise<{ remove: () => void }>;
-  removeAllListeners(eventName?: string): Promise<void>;
+  // YouTube automation
+  openYouTube(): Promise<{ success: boolean; message: string; verified: boolean }>;
+  youtubeSearch(query: string): Promise<{ success: boolean; message: string; verified: boolean }>;
+  searchVideo(query: string): Promise<{ success: boolean; message: string; verified: boolean }>;
+  playVideo(query: string): Promise<{ success: boolean; message: string; verified: boolean }>;
+  openDialer(): Promise<{ success: boolean; message: string; verified: boolean }>;
+  callNumber(phone: string): Promise<{ success: boolean; message: string; verified: boolean }>;
+  callContact(contactName: string): Promise<{ success: boolean; message: string; verified: boolean }>;
+  searchContact(query: string): Promise<{ success: boolean; message: string; verified: boolean; contacts: any[] }>;
 }
 
-const MayaAutomation = registerPlugin<MayaAutomationPlugin>("MayaAutomation");
+const MayaAutomation = ((globalThis as any).__mayaAutomationPlugin ??=
+  registerPlugin<MayaAutomationPlugin>("MayaAutomation"));
 
 export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 }
 
 /**
- * Runs an action in the Accessibility Service. Returns false when the plugin is
- * unavailable. A rejected plugin call propagates to the caller, which owns the
- * fallback decision.
+ * Cached installed-app catalog for JS-side name resolution.
+ * Loaded on demand from the device — the device catalog is the source of truth.
+ */
+let appCatalogCache: AppCatalogEntry[] | null = null;
+let catalogLoaded = false;
+
+/**
+ * Load the installed app catalog from the device.
+ */
+export async function loadAppCatalog(): Promise<AppCatalogEntry[]> {
+  if (catalogLoaded) return appCatalogCache ?? [];
+  try {
+    const apps = await getInstalledApps();
+    appCatalogCache = apps.map((a) => makeEntry(a.label, a.packageName));
+    catalogLoaded = true;
+    return appCatalogCache;
+  } catch (error) {
+    console.error("Failed to load app catalog:", error);
+    appCatalogCache = [];
+    catalogLoaded = true;
+    return [];
+  }
+}
+
+/**
+ * Invalidate the catalog cache (call after installing/uninstalling apps).
+ */
+export function invalidateAppCatalog(): void {
+  appCatalogCache = null;
+  catalogLoaded = false;
+}
+
+/**
+ * Runs an action in the Accessibility Service. Returns the actual success
+ * value from the native plugin. Never fabricates success.
+ *
+ * For LAUNCH_APP and CLOSE_NAMED_APP, the target app name is resolved against
+ * the device's installed catalog before dispatching. If ambiguous, the action
+ * is NOT dispatched — the caller must ask the user.
  */
 export async function sendToNativeAutomation(
   action: NativeAutomationAction
 ): Promise<boolean> {
   if (!isNativeAndroid()) return false;
-  await MayaAutomation.executeAction(action);
-  return true;
+  try {
+    // Resolve app name for LAUNCH_APP and CLOSE_NAMED_APP
+    if ((action.type === "LAUNCH_APP" || action.type === "CLOSE_NAMED_APP") && action.target) {
+      const catalog = await loadAppCatalog();
+      const resolution = resolveAppName(action.target, catalog);
+
+      if (resolution.action === "AMBIGUOUS") {
+        console.warn("[AppResolver] Ambiguous app name: '" + action.target + "' matches: "
+          + resolution.matches.map((m) => m.label).join(", "));
+        return false; // Do not dispatch — caller must ask user
+      }
+      if (resolution.action === "NOT_FOUND" || resolution.action === "NOT_INSTALLED") {
+        console.warn("[AppResolver] App not found: '" + action.target + "' — " + resolution.message);
+        return false; // Do not dispatch — app not installed
+      }
+      if (resolution.entry) {
+        // Override target with the resolved package name for unambiguous dispatch
+        action.target = resolution.entry.packageName;
+        console.log("[AppResolver] Resolved '" + action.target + "' -> '" + resolution.entry.label + "' ("
+          + resolution.entry.packageName + ")");
+      }
+    }
+
+    const result = await MayaAutomation.executeAction(action);
+    return result?.success === true;
+  } catch (error) {
+    console.error("Failed to send to native automation:", error);
+    return false;
+  }
+}
+
+/**
+ * Detailed result of an app launch attempt.
+ */
+export interface LaunchAppResult {
+  success: boolean;
+  verified: boolean;
+  packageName: string | null;
+  message: string;
+}
+
+/**
+ * Launch an app by name and return the actual execution result.
+ * Never returns success unless the native plugin reports it.
+ */
+export async function launchApp(appName: string): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    // Resolve app name against installed catalog before dispatching.
+    // The native plugin needs a package name (e.g. com.google.android.youtube),
+    // not a user-friendly name (e.g. "youtube").
+    const catalog = await loadAppCatalog();
+    const resolution = resolveAppName(appName, catalog);
+    if (resolution.action === "AMBIGUOUS" || resolution.action === "NOT_FOUND" || resolution.action === "NOT_INSTALLED") {
+      console.warn("[launchApp] Could not resolve app: '" + appName + "' — " + resolution.message);
+      return false;
+    }
+    const target = resolution.entry ? resolution.entry.packageName : appName;
+    const result = await MayaAutomation.executeAction({ type: "LAUNCH_APP", target });
+    return result?.success === true;
+  } catch (error) {
+    console.error("Failed to launch app:", error);
+    return false;
+  }
+}
+
+/**
+ * Launch an app by name with full verification details.
+ * Returns whether the app launched AND whether foreground verification succeeded.
+ */
+export async function launchAppAndVerify(appName: string): Promise<LaunchAppResult> {
+  const defaultResult: LaunchAppResult = {
+    success: false,
+    verified: false,
+    packageName: null,
+    message: "Not on Android",
+  };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.launchAppAndVerify({ target: appName });
+    return {
+      success: result?.success === true,
+      verified: result?.verified === true,
+      packageName: result?.packageName ?? null,
+      message: result?.message ?? "",
+    };
+  } catch (error) {
+    console.error("Failed to launch app with verify:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Close a named app by sending HOME (leaves app, returns to launcher/Maya).
+ * Returns true when the HOME action was dispatched successfully.
+ */
+export async function closeApp(appName: string): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    // Resolve app name against installed catalog before dispatching.
+    const catalog = await loadAppCatalog();
+    const resolution = resolveAppName(appName, catalog);
+    if (resolution.action === "AMBIGUOUS" || resolution.action === "NOT_FOUND" || resolution.action === "NOT_INSTALLED") {
+      console.warn("[closeApp] Could not resolve app: '" + appName + "' — " + resolution.message);
+      return false;
+    }
+    const target = resolution.entry ? resolution.entry.packageName : appName;
+    const result = await MayaAutomation.executeAction({
+      type: "CLOSE_NAMED_APP",
+      target,
+    });
+    return result?.success === true;
+  } catch (error) {
+    console.error("Failed to close app:", error);
+    return false;
+  }
+}
+
+/**
+ * Close the currently foreground app by sending HOME.
+ * Returns true when the HOME action was dispatched successfully.
+ */
+export async function closeCurrentApp(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const result = await MayaAutomation.executeAction({
+      type: "CLOSE_CURRENT_APP",
+    });
+    return result?.success === true;
+  } catch (error) {
+    console.error("Failed to close current app:", error);
+    return false;
+  }
+}
+
+/**
+ * Return to Maya's main activity. Launches Maya's own package.
+ * Returns true when the launch was dispatched successfully.
+ */
+export async function returnToMaya(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const result = await MayaAutomation.executeAction({
+      type: "RETURN_TO_MAYA",
+    });
+    return result?.success === true;
+  } catch (error) {
+    console.error("Failed to return to Maya:", error);
+    return false;
+  }
+}
+
+/**
+ * Get the catalog of installed launchable apps from the device.
+ * Used for app name resolution — the device catalog is the source of truth.
+ */
+export async function getInstalledApps(): Promise<Array<{ label: string; packageName: string }>> {
+  if (!isNativeAndroid()) return [];
+  try {
+    const result = await MayaAutomation.getInstalledApps();
+    return result?.apps ?? [];
+  } catch (error) {
+    console.error("Failed to get installed apps:", error);
+    return [];
+  }
+}
+
+/**
+ * Go to the Android home screen.
+ * Returns true when the HOME action was dispatched successfully.
+ */
+export async function goHome(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const result = await MayaAutomation.executeAction({
+      type: "GO_HOME",
+    });
+    return result?.success === true;
+  } catch (error) {
+    console.error("Failed to go home:", error);
+    return false;
+  }
+}
+
+/**
+ * Result of an Artemis helper operation.
+ */
+export interface ArtemisResult {
+  success: boolean;
+  message: string;
+  error?: string;
+}
+
+/**
+ * Ping the Artemis helper to check availability.
+ */
+export async function artemisPing(): Promise<{
+  success: boolean;
+  service: string;
+  authenticated: boolean;
+  tokenSet: boolean;
+  message: string;
+}> {
+  const defaultResult = {
+    success: false,
+    service: "",
+    authenticated: false,
+    tokenSet: false,
+    message: "Not on Android",
+  };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisPing();
+    return {
+      success: result?.success === true,
+      service: result?.service ?? "",
+      authenticated: result?.authenticated === true,
+      tokenSet: result?.tokenSet === true,
+      message: result?.message ?? "",
+    };
+  } catch (error) {
+    console.error("Failed to ping Artemis helper:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Check whether the Artemis helper is reachable on 127.0.0.1:18888.
+ * Caches the result briefly to avoid repeated failed pings.
+ */
+let artemisAvailableCache: { available: boolean; checkedAt: number } | null = null;
+const ARTEMIS_CACHE_TTL_MS = 30000;
+
+export async function isArtemisAvailable(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  const now = Date.now();
+  if (artemisAvailableCache && now - artemisAvailableCache.checkedAt < ARTEMIS_CACHE_TTL_MS) {
+    return artemisAvailableCache.available;
+  }
+  try {
+    const result = await artemisPing();
+    artemisAvailableCache = { available: result.success, checkedAt: now };
+    return result.success;
+  } catch {
+    artemisAvailableCache = { available: false, checkedAt: now };
+    return false;
+  }
+}
+
+/**
+ * Dump UI hierarchy via Artemis helper.
+ */
+export async function artemisDump(): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisDump();
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.message,
+    };
+  } catch (error) {
+    console.error("Failed to dump via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Take a snapshot (screenshot) via Artemis helper.
+ */
+export async function artemisSnapshot(): Promise<ArtemisResult & { screenshotBase64?: string }> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisSnapshot();
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      screenshotBase64: result?.screenshotBase64 ?? undefined,
+      error: result?.success === true ? undefined : result?.message,
+    };
+  } catch (error) {
+    console.error("Failed to snapshot via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Dump UI hierarchy as XML via Artemis helper.
+ */
+export async function artemisDumpXml(): Promise<ArtemisResult & { xml?: string }> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisDumpXml();
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      xml: result?.xml ?? undefined,
+      error: result?.success === true ? undefined : result?.message,
+    };
+  } catch (error) {
+    console.error("Failed to dump XML via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Tap at coordinates via Artemis helper.
+ */
+export async function artemisTap(x: number, y: number): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisTap({ x, y });
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to tap via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Double-tap at coordinates via Artemis helper.
+ */
+export async function artemisDoubleTap(x: number, y: number): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisDoubleTap({ x, y });
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to double-tap via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Long press at coordinates via Artemis helper.
+ */
+export async function artemisLongPress(
+  x: number,
+  y: number,
+  durationMs = 500
+): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisLongPress({ x, y, duration: durationMs });
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to long press via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Swipe via Artemis helper.
+ */
+export async function artemisSwipe(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  durationMs = 300,
+): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisSwipe({ x1, y1, x2, y2, duration: durationMs });
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to swipe via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Type text via Artemis helper.
+ */
+export async function artemisType(text: string, append = false): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisType({ text, append });
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to type via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Clear the current focus or selection via Artemis helper.
+ */
+export async function artemisClear(): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisClear();
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to clear via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Set clipboard text via Artemis helper.
+ */
+export async function artemisClipboard(text: string): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisClipboard(text);
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to set clipboard via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Execute a global action via Artemis helper (back, home, recents, etc.).
+ */
+export async function artemisGlobal(action: string): Promise<ArtemisResult> {
+  const defaultResult: ArtemisResult = { success: false, message: "Not on Android" };
+  if (!isNativeAndroid()) return defaultResult;
+  try {
+    const result = await MayaAutomation.artemisGlobal({ action });
+    return {
+      success: result?.success === true,
+      message: result?.message ?? "",
+      error: result?.success === true ? undefined : result?.error,
+    };
+  } catch (error) {
+    console.error("Failed to execute global action via Artemis:", error);
+    return {
+      ...defaultResult,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 /** Starts the background wake-word foreground service. */
@@ -350,19 +900,6 @@ export async function tapRelative(xPercent: number, yPercent: number): Promise<b
 }
 
 // =========================================================================
-// App Launch
-// =========================================================================
-
-export async function launchApp(appName: string): Promise<void> {
-  if (!isNativeAndroid()) return;
-  try {
-    await MayaAutomation.executeAction({ type: "LAUNCH_APP", target: appName });
-  } catch (error) {
-    console.error("Failed to launch app:", error);
-  }
-}
-
-// =========================================================================
 // Device Hardware
 // =========================================================================
 
@@ -427,6 +964,46 @@ export async function executeAgentLoop(
   } catch (error: any) {
     console.error("Failed to execute agent loop:", error);
     return { success: false, message: `Agent loop failed: ${error.message}` };
+  }
+}
+
+export async function automateWhatsAppSendMedia(
+  contactName: string,
+  mediaType: "photo" | "document" | "video",
+  filePath?: string,
+  caption?: string,
+  phone?: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const { automateWhatsAppSendMedia } = await import("./agentLoop");
+    return await automateWhatsAppSendMedia(contactName, mediaType, filePath, caption, phone);
+  } catch (error: any) {
+    return { success: false, message: `WhatsApp media send failed: ${error.message}` };
+  }
+}
+
+export async function automateWhatsAppVoiceNote(
+  contactName: string,
+  durationSec: number = 5,
+  phone?: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const { automateWhatsAppVoiceNote } = await import("./agentLoop");
+    return await automateWhatsAppVoiceNote(contactName, durationSec, phone);
+  } catch (error: any) {
+    return { success: false, message: `WhatsApp voice note failed: ${error.message}` };
+  }
+}
+
+export async function automateWhatsAppProfile(
+  action: "change" | "remove",
+  photoPath?: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const { automateWhatsAppProfile } = await import("./agentLoop");
+    return await automateWhatsAppProfile(action, photoPath);
+  } catch (error: any) {
+    return { success: false, message: `Profile update failed: ${error.message}` };
   }
 }
 
@@ -867,6 +1444,85 @@ export async function getCallState(): Promise<{ success: boolean; speakerphoneOn
 }
 
 // =========================================================================
+// GPS / Location
+// =========================================================================
+
+export async function getCurrentLocation(): Promise<{
+  success: boolean;
+  latitude?: number;
+  longitude?: number;
+  accuracy?: number;
+  provider?: string;
+  timestamp?: number;
+  error?: string;
+  permissionRequired?: boolean;
+  locationDisabled?: boolean;
+  message?: string;
+}> {
+  if (!isNativeAndroid()) return { success: false };
+  try {
+    const result = await MayaAutomation.getCurrentLocation();
+    return {
+      success: result?.success === true,
+      latitude: result?.latitude,
+      longitude: result?.longitude,
+      accuracy: result?.accuracy,
+      provider: result?.provider,
+      timestamp: result?.timestamp,
+      error: result?.success === true ? undefined : result?.error,
+      permissionRequired: result?.permissionRequired === true,
+      locationDisabled: result?.locationDisabled === true,
+      message: result?.message ?? "",
+    };
+  } catch (error) {
+    console.error("Failed to get current location:", error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function requestLocationPermission(): Promise<{ requested?: boolean; granted?: boolean }> {
+  if (!isNativeAndroid()) return { requested: false, granted: false };
+  try {
+    const result = await MayaAutomation.requestLocationPermission();
+    return {
+      requested: result?.requested === true,
+      granted: result?.granted === true,
+    };
+  } catch (error) {
+    console.error("Failed to request location permission:", error);
+    return { requested: false, granted: false };
+  }
+}
+
+export async function openLocationSettings(): Promise<{ opened?: boolean }> {
+  if (!isNativeAndroid()) return { opened: false };
+  try {
+    const result = await MayaAutomation.openLocationSettings();
+    return result;
+  } catch (error) {
+    console.error("Failed to open location settings:", error);
+    return { opened: false };
+  }
+}
+
+export async function openMap(options: { latitude: number; longitude: number; label?: string }): Promise<{
+  success: boolean;
+  message: string;
+}> {
+  if (!isNativeAndroid()) return { success: false, message: "Not on Android" };
+  try {
+    const result = await MayaAutomation.openMap(options);
+    return result as { success: boolean; message: string };
+  } catch (error: any) {
+    console.error("Failed to open map:", error);
+    return { success: false, message: `Open map failed: ${error.message}` };
+  }
+}
+
+// =========================================================================
 // Universal Screen Context
 // =========================================================================
 
@@ -908,17 +1564,3 @@ export async function clickInCurrentScreen(keywords: string[]): Promise<{ succes
     return { success: false };
   }
 }
-
-// =========================================================================
-// Re-exports from agentLoop and agentLoopService for convenience
-// =========================================================================
-
-export { 
-  automateWhatsAppSendMedia, 
-  automateWhatsAppVoiceNote, 
-  automateWhatsAppProfile,
-  automateCreateAndUploadVideo
-} from "./agentLoop";
-
-export { runAgentLoop, executeDeviceTask } from "./agentLoopService";
-

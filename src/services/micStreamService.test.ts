@@ -120,14 +120,15 @@ describe("MicStreamService", () => {
     expect(await mic.start(onChunk)).toBe(true);
     expect(getUserMedia).toHaveBeenCalledWith({
       audio: {
-        channelCount: 1,
-        sampleRate: 16000,
         echoCancellation: true,
         noiseSuppression: true,
       },
     });
 
-    FakeWorklet.last!.port.onmessage!({ data: new Float32Array(4800) });
+    // Use signal above noise gate (RMS >= 0.01): alternating ±0.02
+    const testSignal = new Float32Array(4800);
+    for (let i = 0; i < testSignal.length; i++) testSignal[i] = i % 2 === 0 ? 0.02 : -0.02;
+    FakeWorklet.last!.port.onmessage!({ data: testSignal });
 
     expect(onChunk).toHaveBeenCalledTimes(1);
     expect(onChunk.mock.calls[0][0].byteLength).toBe(3200);
@@ -144,8 +145,11 @@ describe("MicStreamService", () => {
     expect(await mic.start(onChunk)).toBe(true);
     expect(FakeProcessor.last).not.toBeNull();
 
+    // Use signal above noise gate (RMS >= 0.01)
+    const testSignal = new Float32Array(4800);
+    for (let i = 0; i < testSignal.length; i++) testSignal[i] = i % 2 === 0 ? 0.02 : -0.02;
     FakeProcessor.last!.onaudioprocess!({
-      inputBuffer: { getChannelData: () => new Float32Array(4800) },
+      inputBuffer: { getChannelData: () => testSignal },
     });
 
     expect(onChunk).toHaveBeenCalledTimes(1);

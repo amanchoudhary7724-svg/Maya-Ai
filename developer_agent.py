@@ -1,15 +1,35 @@
-"""LIA Developer persona — chat agent with repo skills and Apper tools.
-Usage: set GROQ_API_KEY, then:  python developer_agent.py "your question"
-Persona: personas/Developer.txt. Skills: every *.md in skills/, appended to the
-system prompt in filename order. Apper: apps are built/edited through the Apper
-MCP connector (apper_mcp.py); without a connected account it falls back to a
-plain chat answer.
+"""MAYA Developer persona — chat agent with repo skills.
+Usage: set NVIDIA_API_KEY, then:  python developer_agent.py "your question"
+Persona: personas/Developer.txt. Skills: every *.md in skills/ (recursive), appended to the
+system prompt in filename order.
 """
 import glob, json, os, sys, urllib.request
+from pathlib import Path
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-GROQ_MODEL = "llama-3.3-70b-versatile"
+NVIDIA_HEAVY_MODEL = "nvidia/nemotron-4-340b-instruct"   # complex tasks
+NVIDIA_LIGHT_MODEL = "nvidia/nemotron-mini-4b-instruct"  # normal/simple tasks
 MAX_TOOL_STEPS = 12
+
+
+def _load_env():
+    """Read .env (if present) into os.environ without overwriting existing vars."""
+    env_path = os.path.join(BASE, ".env")
+    if not os.path.exists(env_path):
+        return
+    with open(env_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
+_load_env()
 
 
 def _read(path):
@@ -22,7 +42,7 @@ def _read(path):
 
 def load_system_prompt():
     parts = [_read(os.path.join(BASE, "personas", "Developer.txt"))]
-    for path in sorted(glob.glob(os.path.join(BASE, "skills", "*.md"))):
+    for path in sorted(glob.glob(os.path.join(BASE, "skills", "**", "*.md"), recursive=True)):
         name = os.path.splitext(os.path.basename(path))[0]
         parts.append(f"# Skill: {name}\n\n{_read(path)}")
     return "\n\n".join(p for p in parts if p)
@@ -31,16 +51,25 @@ def load_system_prompt():
 SYSTEM_PROMPT = load_system_prompt()
 
 
-def groq(messages, tools=None):
-    key = os.environ.get("GROQ_API_KEY")
+def _is_complex(msg):
+    """Heuristic: route to heavy model for coding/analysis/long tasks."""
+    heavy_keywords = ("code", "fix", "debug", "implement", "refactor", "analyze",
+                      "explain", "write", "create", "script", "function", "class",
+                      "error", "bug", "optimize", "review", "architecture", "design")
+    text = msg.lower()
+    return any(k in text for k in heavy_keywords) or len(text) > 200
+
+
+def nvidia(messages, tools=None, model=None):
+    key = os.environ.get("NVIDIA_API_KEY")
     if not key:
-        sys.exit("Set GROQ_API_KEY first")
-    payload = {"model": GROQ_MODEL, "messages": messages}
+        sys.exit("Set NVIDIA_API_KEY first (in .env or environment)")
+    payload = {"model": model or NVIDIA_HEAVY_MODEL, "messages": messages}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
     req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions",
+        "https://integrate.api.nvidia.com/v1/chat/completions",
         data=json.dumps(payload).encode(),
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
@@ -48,54 +77,33 @@ def groq(messages, tools=None):
         return json.load(r)["choices"][0]["message"]
 
 
-def open_apper():
-    """Connected ApperMCP, or None when the account/connector is unavailable."""
-    try:
-        from apper_mcp import ApperMCP
-
-        return ApperMCP()
-    except (SystemExit, Exception) as e:  # noqa: BLE001 - chat must still work
-        print(f"[apper] off: {e}", file=sys.stderr)
-        return None
-
-
-def ask(user_msg, history=None):
+def ask(user_msg, history=None, tools=None, model=None):
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages += history or []
     messages.append({"role": "user", "content": user_msg})
 
-    apper = open_apper()
-    tools = None
-    if apper:
-        tools = []
-        for t in apper.list_tools():
-            schema = dict(t.get("inputSchema") or {"type": "object", "properties": {}})
-            schema.pop("$schema", None)  # Groq rejects unknown JSON-Schema keys
-            tools.append({"type": "function", "function": {
-                "name": t["name"],
-                "description": t.get("description", ""),
-                "parameters": schema,
-            }})
-        tools = tools or None
+    # Auto-select model: heavy for complex tasks, light for normal tasks
+    if model is None:
+        model = NVIDIA_HEAVY_MODEL if _is_complex(user_msg) else NVIDIA_LIGHT_MODEL
 
     for _ in range(MAX_TOOL_STEPS):
-        message = groq(messages, tools)
+        message = nvidia(messages, tools, model=model)
         calls = message.get("tool_calls") or []
         if not calls:
             return message.get("content") or ""
-        messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+        # Execute tool calls and feed results back
+        messages.append(message)
         for call in calls:
-            name = call["function"]["name"]
-            try:
-                args = json.loads(call["function"].get("arguments") or "{}")
-            except ValueError:
-                args = {}
-            print(f"[apper] {name}({json.dumps(args)[:120]})", file=sys.stderr)
-            try:
-                result = apper.call_tool(name, args) if apper else "Apper connect nahi hai."
-            except Exception as e:  # noqa: BLE001 - a failed tool must not kill the turn
-                result = f"Tool {name} fail hui: {e}"
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            fn = call["function"]
+            name = fn["name"]
+            args = json.loads(fn.get("arguments") or "{}")
+            # Placeholder: actual tool implementations go here
+            result = f"Tool '{name}' is not implemented yet."
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "content": result,
+            })
     return "Tool steps ki limit khatam ho gayi — kaam adhoora hai."
 
 

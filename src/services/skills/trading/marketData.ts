@@ -2,9 +2,21 @@
  * Market data from Yahoo Finance (free, no API key required).
  * Falls back gracefully if Yahoo blocks the request.
  */
+import { Capacitor, CapacitorHttp } from "@capacitor/core";
 import type { MarketQuote } from "./types";
 
 const YAHOO_BASE = "https://query1.finance.yahoo.com/v8/finance/chart";
+const YAHOO_HEADERS = { "User-Agent": "Mozilla/5.0 (Maya Trading Assistant)" };
+
+// Yahoo sends no CORS headers, so the native WebView must use Capacitor's native HTTP.
+async function fetchChart(url: string): Promise<any> {
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.get({ url, headers: YAHOO_HEADERS });
+    return res.status >= 200 && res.status < 300 ? res.data : null;
+  }
+  const res = await fetch(url, { headers: YAHOO_HEADERS });
+  return res.ok ? res.json() : null;
+}
 
 export async function getQuote(symbol: string): Promise<MarketQuote | null> {
   try {
@@ -12,11 +24,8 @@ export async function getQuote(symbol: string): Promise<MarketQuote | null> {
       ? symbol
       : `${symbol}.NS`;
     const url = `${YAHOO_BASE}/${encodeURIComponent(yahooSymbol)}?range=1d&interval=1m&includePrePost=true`;
-    const res = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (Maya Trading Assistant)" },
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
+    const data = await fetchChart(url);
+    if (!data) return null;
     const result = data.chart?.result?.[0];
     if (!result) return null;
     const meta = result.meta;

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { X, ChevronDown } from "lucide-react";
 import { getGeminiApiKey } from "../services/geminiService";
 import { isNativeAndroid } from "../services/nativeBridge";
+import { fetchAvailableNvidiaModels } from "../services/aiProviderService";
 import {
   MODES,
   PERSONAS,
@@ -141,6 +142,15 @@ export function SettingsModal({
   const [voiceKey, setVoiceKey] = useState(() =>
     readStored(VOICE_API_KEY_STORAGE)
   );
+  const [nvidiaModel, setNvidiaModel] = useState(() =>
+    readStored("maya_nvidia_selected_model") || "auto"
+  );
+  const [nvidiaModelsList, setNvidiaModelsList] = useState<string[]>([]);
+
+  useEffect(() => {
+    fetchAvailableNvidiaModels(nvidiaKeyState.trim() || undefined).then(setNvidiaModelsList);
+  }, [nvidiaKeyState]);
+
   const [brokerType, setBrokerType] = useState<"zerodha" | "upstox" | "alpaca" | "paper">("paper");
   const [brokerApiKey, setBrokerApiKey] = useState(readStored(BROKER_API_KEY_STORAGE));
   const [brokerApiSecret, setBrokerApiSecret] = useState(readStored(BROKER_API_SECRET_STORAGE));
@@ -165,6 +175,8 @@ export function SettingsModal({
     event.preventDefault();
     const key = geminiKey.trim();
     if (!key) return;
+    writeStored("maya_nvidia_selected_model", nvidiaModel);
+
     // Persist broker keys to localStorage
     writeStored(BROKER_TYPE_STORAGE, brokerType);
     writeStored(BROKER_API_KEY_STORAGE, brokerApiKey.trim());
@@ -205,7 +217,8 @@ export function SettingsModal({
         <div className="mb-4 flex items-center justify-between">
           <h2 id="maya-settings-title" className="text-base font-semibold">
             Settings
-          </h2>          <button
+          </h2>
+          <button
             type="button"
             onClick={onClose}
             className="rounded-full p-1.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-white"
@@ -273,9 +286,34 @@ export function SettingsModal({
               className={FIELD_CLASS}
             />
             <p className={HINT_CLASS}>
-              Saved on this device. Reserved for future integration;
-              not used yet.
+              Saved on this device. Dynamic model discovery enabled.
             </p>
+          </div>
+
+          <div>
+            <label htmlFor="maya-nvidia-model" className={LABEL_CLASS}>
+              NVIDIA NIM Model Selector
+            </label>
+            <div className="relative">
+              <select
+                id="maya-nvidia-model"
+                value={nvidiaModel}
+                onChange={(event) => setNvidiaModel(event.target.value)}
+                className={`${FIELD_CLASS} appearance-none pr-9`}
+              >
+                <option value="auto">Auto (Best & Latest Free Model)</option>
+                {nvidiaModelsList.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                size={16}
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500"
+                aria-hidden="true"
+              />
+            </div>
           </div>
 
           {/* Broker API Key for Trading */}

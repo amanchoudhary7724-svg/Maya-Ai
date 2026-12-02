@@ -1,4 +1,4 @@
-export type AcousticMood = "EXCITED" | "STRESSED" | "TIRED" | "CALM" | "NEUTRAL";
+export type AcousticMood = "EXCITED" | "STRESSED" | "TIRED" | "CALM" | "NEUTRAL" | "HAPPY" | "SAD" | "ANGRY" | "PLAYFUL" | "CONFUSED" | "FLIRTY" | "CARING" | "EMOTIONAL";
 
 export interface AcousticMetrics {
   pitchHz: number;
@@ -130,10 +130,16 @@ export class AcousticMoodService {
         ? this.pitchHistory.reduce((a, b) => a + b, 0) / this.pitchHistory.length
         : 120;
     const pitchVar = this.calculateVariance(this.pitchHistory);
+    const tempoScore = this.energyHistory.filter((v) => v > 0.03).length / this.energyHistory.length;
 
     // High pitch + wide pitch swings + elevated energy = Excitement/Joy
     if (avgPitch > 190 && pitchVar > 600 && avgEnergy > 0.05) {
       return "EXCITED";
+    }
+
+    // High energy + sharp pitch variance + erratic bursts = Anger / Frustration
+    if (avgEnergy > 0.06 && pitchVar > 300 && energyVar > 0.0015) {
+      return "ANGRY";
     }
 
     // High energy + narrow pitch modulation + erratic bursts = Agitation / Stress
@@ -141,9 +147,39 @@ export class AcousticMoodService {
       return "STRESSED";
     }
 
+    // Moderate-high energy + steady warm pitch + light variance = Happy / Content
+    if (avgEnergy > 0.035 && avgEnergy <= 0.06 && avgPitch > 140 && avgPitch <= 200 && pitchVar >= 150 && pitchVar <= 400) {
+      return "HAPPY";
+    }
+
+    // Moderate energy + warm pitch with gentle variation + lighter tempo = Flirty / Teasing
+    if (avgEnergy > 0.03 && avgEnergy <= 0.06 && avgPitch > 150 && avgPitch <= 220 && pitchVar >= 100 && pitchVar <= 350 && tempoScore > 0.4) {
+      return "FLIRTY";
+    }
+
+    // Low-medium energy + smooth pitch + gentle steady variance = Caring / Attentive
+    if (avgEnergy >= 0.025 && avgEnergy < 0.05 && avgPitch > 110 && avgPitch <= 170 && pitchVar >= 80 && pitchVar < 250 && tempoScore <= 0.5) {
+      return "CARING";
+    }
+
+    // Low-medium energy + lower steady pitch + emotional weight + slower tempo = Emotional / Heartfelt
+    if (avgEnergy >= 0.02 && avgEnergy < 0.05 && avgPitch > 90 && avgPitch <= 150 && pitchVar >= 50 && pitchVar < 200 && tempoScore <= 0.45) {
+      return "EMOTIONAL";
+    }
+
+    // Low-moderate energy + low pitch + irregular/hesitant variance = Confused
+    if (avgEnergy >= 0.02 && avgEnergy < 0.04 && avgPitch > 0 && avgPitch < 150 && pitchVar >= 200 && pitchVar < 450) {
+      return "CONFUSED";
+    }
+
     // Very low energy + low pitch + minimal variance = Fatigue / Low energy
     if (avgEnergy < 0.025 && avgPitch < 130 && pitchVar < 150) {
       return "TIRED";
+    }
+
+    // Low energy + low pitch + low variance = Sad / Down
+    if (avgEnergy < 0.03 && avgPitch < 140 && pitchVar < 200) {
+      return "SAD";
     }
 
     // Steady moderate energy + smooth variance = Calm / Grounded

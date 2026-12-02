@@ -3,6 +3,9 @@
  * Allows runtime mutation of prompt, theme, personality, and custom workflows.
  */
 
+import { DEFAULT_GEMINI_MODEL } from "./aiProviderService";
+import { GoogleGenAI } from "@google/genai";
+
 export interface ThemeOverrides {
   accentColor: string;
   bgDark: string;
@@ -212,7 +215,6 @@ export async function healRuntimeError(
     return "No API key available for self-healing.";
   }
 
-  const { GoogleGenAI } = await import("@google/genai");
   const ai = new GoogleGenAI({ apiKey });
 
   const healPrompt = `
@@ -235,7 +237,7 @@ Return ONLY the fix description in one sentence. No markdown, no extra text.
 
   try {
     const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
+      model: DEFAULT_GEMINI_MODEL,
       contents: [{ role: "user", parts: [{ text: healPrompt }] }],
       config: { temperature: 0.3, maxOutputTokens: 256 },
     });

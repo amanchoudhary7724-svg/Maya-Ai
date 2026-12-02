@@ -136,6 +136,12 @@ describe("extractSpeakText", () => {
       "Haan bilkul, bataiye."
     );
   });
+
+  it("drops the vision mood tag so it is never shown or spoken", () => {
+    expect(
+      extractSpeakText("[VISION_MOOD: STRESSED] Sir, aap tension mein lag rahe hain.")
+    ).toBe("Sir, aap tension mein lag rahe hain.");
+  });
 });
 
 describe("actionUrlFor", () => {

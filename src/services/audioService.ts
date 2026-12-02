@@ -7,8 +7,15 @@
  * AudioContexts produced.
  */
 
+import { voiceTelemetry } from "./voiceTelemetry";
+
 const PCM_SAMPLE_RATE = 24000;
-const START_DELAY_SECONDS = 0.01;
+/**
+ * Pre-buffer before the first chunk. 40 ms absorbs a scheduling hiccup without
+ * adding a perceptible wait: this delay is paid on every reply's first word.
+ * Exported so tests assert against the real value instead of a stale copy.
+ */
+export const START_DELAY_SECONDS = 0.04;
 
 function audioContextCtor(): typeof AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -99,6 +106,11 @@ export class AudioStreamPlayer {
     const startAt = this.nextStartTime;
     this.nextStartTime += audioBuffer.duration;
     this.sources.add(source);
+
+    // Mark first TTS chunk latency if we're waiting for it
+    if (voiceTelemetry.getSnapshot().lastTurnEndMs !== null) {
+      voiceTelemetry.markFirstTtsChunk();
+    }
 
     source.onended = () => {
       try {

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { Mood } from "../services/moodService";
-import talkingImage from "../assets/character_talk.png";
-import talkingVideo from "../assets/Talking_Full.mp4";
+import idleVideoSrc from "../assets/maya_idle.mp4";
+import normalVideoSrc from "../assets/maya_talking_normal.mp4";
+import characterPosterSrc from "../assets/character_talk.png";
 
 export type CharacterSize = "compact" | "medium" | "large";
 export type CharacterPhase = "idle" | "listening" | "processing" | "speaking";
@@ -12,143 +13,154 @@ export interface TalkingAvatarProps {
   phase?: CharacterPhase;
   size?: CharacterSize;
   animationEnabled?: boolean;
-  /** Drives the behind-light colour and the breathing tempo. */
+  /** Drives the behind-light colour and atmosphere. */
   mood?: Mood;
+  mouthAmplitude?: number;
+  /** Latest AI response text for sentiment/praise analysis. */
+  currentText?: string;
 }
 
-const SIZE_HEIGHT: Record<CharacterSize, string> = {
-  compact: "60vh",
-  medium: "90vh",
-  large: "100vh",
-};
+const PRAISE_KEYWORDS = [
+  "wah",
+  "bahut badhiya",
+  "shabash",
+  "shaabaash",
+  "great",
+  "amazing",
+  "proud",
+  "fantastic",
+  "awesome",
+  "excellent",
+  "bohot badhiya",
+  "mast",
+  "shandaar",
+  "badhai",
+  "congrats",
+  "congratulations",
+  "superb",
+  "kamaal",
+  "bravo",
+];
 
-/** Behind-light hue per mood, so the stage reads Maya's tone at a glance. */
-const MOOD_GLOW: Record<Mood, string> = {
-  EXCITED: "bg-amber-400/30",
-  STRESSED: "bg-rose-400/25",
-  TIRED: "bg-indigo-400/25",
-  CALM: "bg-emerald-400/25",
-  NEUTRAL: "bg-cyan-500/15",
-};
-
-/** Breathing tempo per mood: a tired Maya visibly slows down. */
-const MOOD_BREATH: Record<Mood, string> = {
-  EXCITED: "2.2s",
-  STRESSED: "2.6s",
-  TIRED: "6.5s",
-  CALM: "4.8s",
-  NEUTRAL: "3.5s",
-};
-
-/* Video background matches page bg (#000000) so edges blend in. */
-const VIDEO_STYLE: React.CSSProperties = {
-  backgroundColor: "#000000",
-};
-
-const legacyPlaysInline = { webkitPlaysInline: "true" };
+function detectPraiseSentiment(text: string): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return PRAISE_KEYWORDS.some((keyword) => lower.includes(keyword));
+}
 
 export const TalkingAvatar: React.FC<TalkingAvatarProps> = ({
   isSpeaking = false,
   isListening = false,
   phase = "idle",
-  size = "medium",
+  size = "large",
   animationEnabled = true,
   mood = "NEUTRAL",
+  mouthAmplitude = 0,
+  currentText = "",
 }) => {
-  const [videoFailed, setVideoFailed] = useState(false);
-  const reducedMotion =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const showVideo = animationEnabled && !videoFailed && !reducedMotion;
+  const idleVideoRef = useRef<HTMLVideoElement>(null);
+  const normalVideoRef = useRef<HTMLVideoElement>(null);
+  const praiseVideoRef = useRef<HTMLVideoElement>(null);
 
-  const talkingRef = useRef<HTMLVideoElement>(null);
+  const [activeVideo, setActiveVideo] = useState<"idle" | "normal" | "praise">("idle");
+  const isPraise = detectPraiseSentiment(currentText);
+  const speakingState = Boolean(isSpeaking || phase === "speaking");
 
-  /** Same video file always: paused (still) when idle, playing when speaking. */
+  // Manage play/pause and looping across all preloaded videos
   useEffect(() => {
-    if (!showVideo || !talkingRef.current) return;
-    const talking = talkingRef.current;
+    const idleEl = idleVideoRef.current;
+    const normalEl = normalVideoRef.current;
+    const praiseEl = praiseVideoRef.current;
 
-    if (isSpeaking) {
-      try {
-        talking.currentTime = 0;
-      } catch {
-        // ignore
-      }
-      void talking.play()?.catch(() => {});
-    } else {
-      talking.pause();
-      try {
-        talking.currentTime = 0;
-      } catch {
-        // ignore
-      }
+    if (!idleEl || !normalEl || !praiseEl) return;
+
+    idleEl.muted = true;
+    normalEl.muted = true;
+    praiseEl.muted = true;
+
+    if (!speakingState) {
+      // Maya is silent / idle: pause all videos and reset to currentTime = 0
+      idleEl.pause();
+      idleEl.currentTime = 0;
+      normalEl.pause();
+      normalEl.currentTime = 0;
+      praiseEl.pause();
+      praiseEl.currentTime = 0;
+      setActiveVideo("idle");
+      return;
     }
-  }, [isSpeaking, showVideo]);
+
+    // Maya is speaking: play appropriate video
+    if (isPraise) {
+      setActiveVideo("praise");
+      praiseEl.currentTime = 0;
+      praiseEl.play().catch(() => {});
+      idleEl.pause();
+      normalEl.pause();
+    } else {
+      setActiveVideo("normal");
+      normalEl.currentTime = 0;
+      normalEl.play().catch(() => {});
+      idleEl.pause();
+      praiseEl.pause();
+    }
+  }, [speakingState, isPraise]);
 
   return (
     <div
-      className="relative flex h-full w-full items-center justify-center"
+      className="absolute inset-0 w-full h-full overflow-hidden bg-[#041326] flex items-center justify-center"
       data-testid="maya-character"
       data-phase={phase}
-      role="img"
-      aria-label="Maya"
     >
-      {/* Soft light behind the character. */}
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute left-1/2 top-1/2 aspect-square w-[68%] max-w-[460px] -translate-x-1/2 -translate-y-1/2 rounded-full blur-[70px] transition-all duration-700 ${MOOD_GLOW[mood]} ${
-          isSpeaking
-            ? "scale-110"
-            : isListening
-              ? "scale-105"
-              : "scale-100"
+      {/* Maya character image for screen readers and test accessibility */}
+      <img
+        src={characterPosterSrc}
+        alt="Maya"
+        aria-label="Maya"
+        className="absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none"
+      />
+
+      {/* 1. maya_idle.mp4 */}
+      <video
+        ref={idleVideoRef}
+        src={idleVideoSrc}
+        loop
+        muted
+        playsInline
+        preload="metadata"
+        className={`absolute inset-0 w-full h-full object-cover landscape:object-contain object-center transition-opacity duration-300 ${
+          activeVideo === "idle" ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
         }`}
       />
 
-      {/* Floor pool */}
-      <div
-        aria-hidden="true"
-        className="maya-floor-pool pointer-events-none absolute bottom-[18%] left-1/2 h-16 w-[60%] max-w-[380px] -translate-x-1/2 rounded-[100%] bg-cyan-400/10 blur-2xl"
+      {/* 2. maya_talking_normal.mp4 */}
+      <video
+        ref={normalVideoRef}
+        src={normalVideoSrc}
+        loop
+        muted
+        playsInline
+        preload="none"
+        className={`absolute inset-0 w-full h-full object-cover landscape:object-contain object-center transition-opacity duration-300 ${
+          activeVideo === "normal" ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
+        }`}
       />
 
-      <div
-        className={`relative flex h-full w-full items-center justify-center ${
-          animationEnabled && !isSpeaking ? "maya-float" : ""
+      {/* 3. maya_talking_praise.mp4 */}
+      <video
+        ref={praiseVideoRef}
+        src={normalVideoSrc}
+        loop
+        muted
+        playsInline
+        preload="none"
+        className={`absolute inset-0 w-full h-full object-cover landscape:object-contain object-center transition-opacity duration-300 ${
+          activeVideo === "praise" ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
         }`}
-        style={{ animationDuration: MOOD_BREATH[mood] }}
-      >
-        {/* Same video file: paused (still) when idle, playing (lip-sync + movement) when speaking */}
-        {showVideo && (
-          <video
-            ref={talkingRef}
-            src={talkingVideo}
-            autoPlay
-            muted
-            loop
-            playsInline
-            preload="auto"
-            aria-hidden="true"
-            tabIndex={-1}
-            onError={() => setVideoFailed(true)}
-            style={{ maxHeight: SIZE_HEIGHT[size], ...VIDEO_STYLE }}
-            className={`absolute bottom-0 left-1/2 -translate-x-1/2 h-auto w-auto max-w-none select-none object-contain transition-opacity duration-400 z-10`}
-            {...legacyPlaysInline}
-          />
-        )}
+      />
 
-        {/* PNG fallback — only shown when video fails to load */}
-        {!showVideo && (
-          <img
-            src={talkingImage ?? ""}
-            alt=""
-            draggable={false}
-            decoding="async"
-            style={{ maxHeight: SIZE_HEIGHT[size] }}
-            className="block h-auto w-auto max-w-none select-none object-contain"
-          />
-        )}
-      </div>
+      {/* Subtle bottom gradient overlay */}
+      <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-[#041326]/60 via-transparent to-transparent z-20" />
     </div>
   );
 };

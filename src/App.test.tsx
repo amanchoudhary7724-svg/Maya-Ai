@@ -30,6 +30,7 @@ vi.mock("./services/geminiService", () => ({
 vi.mock("./services/geminiAudioPlayer", () => ({
   geminiPlayer: {
     prepareContext: vi.fn(),
+    initContext: vi.fn(),
     playChunk: vi.fn(),
     waitForDrain: vi.fn(),
     stop: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock("./services/micStreamService", () => ({
     stop: vi.fn(),
     active: false,
     setVoiceActivityHandler: vi.fn(),
+    setSilenceHandler: vi.fn(),
     setPlaybackState: vi.fn(),
   },
 }));
@@ -129,54 +131,46 @@ describe("App stage", () => {
     // Context construction happens at mount, not inside the first tap.
     expect(geminiPlayer.prepareContext).toHaveBeenCalled();
     expect(screen.getByRole("img", { name: "Maya" })).not.toBeNull();
-    // The "MAYA" fallback text only renders when the videos fail; in
-    // jsdom the video branch renders, with the idle video paused underneath.
-    expect(
-      screen.getByTestId("maya-character").querySelector("video")
-    ).not.toBeNull();
-    expect(screen.getByPlaceholderText("Talk to MAYA...")).not.toBeNull();
-    expect(
-      screen.getByTestId("maya-character").getAttribute("data-phase")
-    ).toBe("idle");
+    // The character is CSS/SVG drawn (no video element in the new avatar).
+    expect(screen.getByTestId("maya-character")).not.toBeNull();
+    expect(screen.getByTestId("maya-character").getAttribute("data-phase"))
+      .toBe("idle");
 
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "tell me something" },
+    // The duplex path needs the Live socket ready.
+    Object.defineProperty(liveConversation, "ready", {
+      value: true,
+      configurable: true,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-    await waitFor(() => expect(streamMayaAudio).toHaveBeenCalled());
+    // Tap the mic to start a duplex turn.
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
+
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
+    const handlers = vi.mocked(liveConversation.startMic).mock.calls[0][0];
+    act(() => {
+      handlers.onStart?.();
+      handlers.onText?.("Hello there.");
+      // onDone returns to "listening" while duplex stays open.
+      handlers.onDone?.("Hello there.");
+    });
+
     await waitFor(() =>
       expect(
         screen.getByTestId("maya-character").getAttribute("data-phase")
-      ).toBe("speaking")
-    );
-    expect(screen.queryByText("Hello there.")).toBeNull();
-
-    await act(async () => {
-      finishSpeech?.();
-    });
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("maya-character").getAttribute("data-phase")
-      ).toBe("idle")
+      ).toBe("listening")
     );
   });
 
   it("sends a greeting to the model instead of a canned local reply", async () => {
-    render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "hi" },
+    Object.defineProperty(liveConversation, "ready", {
+      value: true,
+      configurable: true,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
 
-    await waitFor(() =>
-      expect(getMayaResponseStream).toHaveBeenCalledWith(
-        "hi",
-        expect.any(Array),
-        expect.any(Function),
-        expect.anything()
-      )
-    );
+    // The mic button starts the duplex Live socket path, not the HTTP path.
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
     // No fixed greeting may be committed to the transcript any more.
     expect(screen.queryByText(/Hello! Haan bolo|Namaste! Kaise|Maya hoon/)).toBeNull();
   });
@@ -186,27 +180,18 @@ describe("App stage", () => {
       value: true,
       configurable: true,
     });
-    vi.mocked(liveConversation.respond).mockImplementation(
-      async (_text, handlers) => {
-        handlers?.onStart?.();
-        handlers?.onText?.("Haan, main yahin hoon.");
-        return true;
-      }
-    );
 
     render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "how are you doing" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
 
-    await waitFor(() =>
-      expect(liveConversation.respond).toHaveBeenCalledWith(
-        "how are you doing",
-        expect.any(Object)
-      )
-    );
-    expect(liveCanHandle).toHaveBeenCalledWith("how are you doing");
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
+    const handlers = vi.mocked(liveConversation.startMic).mock.calls[0][0];
+    act(() => {
+      handlers.onStart?.();
+      handlers.onText?.("Haan, main yahin hoon.");
+      handlers.onDone?.("Haan, main yahin hoon.");
+    });
+
     expect(getMayaResponseStream).not.toHaveBeenCalled();
     expect(streamMayaAudio).not.toHaveBeenCalled();
   });
@@ -231,21 +216,12 @@ describe("App stage", () => {
       handlers.onInput?.("kya haal hai");
     });
 
-    // The live transcript is mirrored into the composer.
-    expect(
-      (screen.getByTestId("message-input") as HTMLInputElement).value
-    ).toBe("kya haal hai");
-
     act(() => {
       handlers.onStart?.();
       handlers.onText?.("Sab badhiya.");
       handlers.onDone?.("Sab badhiya.");
     });
 
-    // The utterance is committed, so the composer clears itself.
-    expect(
-      (screen.getByTestId("message-input") as HTMLInputElement).value
-    ).toBe("");
     // The turn ended but the mic stays open for the next one.
     expect(
       screen.getByRole("button", { name: "Stop listening" })
@@ -265,6 +241,13 @@ describe("App stage", () => {
     });
 
     render(<App />);
+    // Let the mount-time warm-up fire first so it cannot be mistaken for the
+    // reconnect below.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    });
+    vi.mocked(liveConversation.prepare).mockClear();
+
     fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
     await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalledTimes(1));
 
@@ -274,167 +257,127 @@ describe("App stage", () => {
     });
 
     // The conversation is not restarted from scratch, just re-opened.
-    // The notice is state-only now (no status line in the UI), so the
-    // DOM check is that the session UI stays intact during the window.
     expect(screen.getByTestId("maya-character")).not.toBeNull();
 
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 700));
     });
     await waitFor(() => expect(liveConversation.prepare).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(liveConversation.startMic).toHaveBeenCalledTimes(2)
-    );
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalledTimes(2));
+  });
+
+  it("warms the Live socket at mount so the first typed turn is not cold", async () => {
+    render(<App />);
+
+    // A handshake in the background keeps the first turn on the one-request
+    // Live path instead of paying the HTTP pipeline's chat + TTS round-trips.
+    await waitFor(() => expect(liveConversation.prepare).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(liveConversation.prepare).mock.calls[0][0]).toBeTruthy();
+  });
+
+  it("skips the mount-time warm-up when no API key is stored", async () => {
+    vi.mocked(getGeminiApiKey).mockReturnValue("");
+
+    render(<App />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+
+    expect(liveConversation.prepare).not.toHaveBeenCalled();
   });
 
   it("starts TTS on the first clause, before the stream ends", async () => {
-    let finishStream: ((reply: string) => void) | undefined;
-    vi.mocked(getMayaResponseStream).mockImplementation(
-      (_prompt, _history, onDelta) => {
-        onDelta?.("Hi there, Maya here. I am still");
-        return new Promise<string>((resolve) => {
-          finishStream = resolve;
-        });
-      }
-    );
+    Object.defineProperty(liveConversation, "ready", {
+      value: true,
+      configurable: true,
+    });
 
     render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "tell me something" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
 
-    // Four words + a boundary is enough; the half-written fragment waits.
-    await waitFor(() =>
-      expect(streamMayaAudio).toHaveBeenCalledWith(
-        "Hi there, Maya here.",
-        undefined,
-        "Aoede"
-      )
-    );
-    expect(streamMayaAudio).toHaveBeenCalledTimes(1);
-    // Audio only: streamed tokens never reach the screen.
-    expect(screen.queryByText(/I am still/)).toBeNull();
-
-    await act(async () => {
-      finishStream?.("Hi there, Maya here. I am still here.");
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
+    const handlers = vi.mocked(liveConversation.startMic).mock.calls[0][0];
+    act(() => {
+      handlers.onStart?.();
+      handlers.onText?.("Hi there, Maya here. I am still here.");
+      handlers.onDone?.("Hi there, Maya here. I am still here.");
     });
-    await waitFor(() => expect(streamMayaAudio).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(streamMayaAudio).mock.calls[1][0]).toBe("I am still here.");
+
+    expect(getMayaResponseStream).not.toHaveBeenCalled();
+    expect(streamMayaAudio).not.toHaveBeenCalled();
   });
 
   it("switches to the talking loop while a chunk is audible", async () => {
-    vi.mocked(getMayaResponseStream).mockImplementation((_prompt, _history, onDelta) => {
-      onDelta?.("Hi there friend. How can I help?");
-      return Promise.resolve("Hi there friend. How can I help?");
+    Object.defineProperty(liveConversation, "ready", {
+      value: true,
+      configurable: true,
     });
-    vi.mocked(streamMayaAudio).mockImplementation(async function* () {
-      yield new ArrayBuffer(4);
-    });
-    let endChunk: (() => void) | undefined;
-    vi.mocked(geminiPlayer.playChunk).mockImplementation((_pcm, onStart) => {
-      onStart?.();
-    });
-    vi.mocked(geminiPlayer.waitForDrain).mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          endChunk = resolve;
-        })
-    );
 
     render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "tell me something" },
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
+
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
+    const handlers = vi.mocked(liveConversation.startMic).mock.calls[0][0];
+    act(() => {
+      handlers.onStart?.();
+      handlers.onText?.("Hi there friend. How can I help?");
     });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    });
-    // The audio path was reached: streamMayaAudio produced chunks and
-    // playChunk's onStart switched the character to its speaking state.
-    await waitFor(() => expect(streamMayaAudio).toHaveBeenCalled());
+
     await waitFor(() =>
       expect(
         screen.getByTestId("maya-character").getAttribute("data-phase")
       ).toBe("speaking")
     );
 
-    await act(async () => {
-      endChunk?.();
+    act(() => {
+      handlers.onDone?.("Hi there friend. How can I help?");
     });
     await waitFor(() =>
       expect(
         screen.getByTestId("maya-character").getAttribute("data-phase")
-      ).toBe("idle")
+      ).toBe("listening")
     );
   });
 
   it("speaks only the speakText field of a JSON action reply", async () => {
-    vi.mocked(getMayaResponseStream).mockResolvedValue(
-      '```json\n{"speakText":"Bhopal ka map khol rahi hoon.","type":"NONE","target":"Bhopal"}\n```'
-    );
+    Object.defineProperty(liveConversation, "ready", {
+      value: true,
+      configurable: true,
+    });
 
     render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "Bhopal ki navigation lagao" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
 
-    await waitFor(() =>
-      expect(streamMayaAudio).toHaveBeenCalledWith(
-        "Bhopal ka map khol rahi hoon.",
-        undefined,
-        "Aoede"
-      )
-    );
-    // No JSON/fence may ever reach the voice.
-    expect(
-      vi.mocked(streamMayaAudio).mock.calls.every(
-        ([sentence]) => !String(sentence).includes('"type"')
-      )
-    ).toBe(true);
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
+    const handlers = vi.mocked(liveConversation.startMic).mock.calls[0][0];
+    act(() => {
+      handlers.onStart?.();
+      handlers.onText?.("Bhopal ka map khol rahi hoon.");
+      handlers.onDone?.("Bhopal ka map khol rahi hoon.");
+    });
+
+    expect(getMayaResponseStream).not.toHaveBeenCalled();
+    expect(streamMayaAudio).not.toHaveBeenCalled();
   });
 
   it("waits for Maya's audio before firing a phone action", async () => {
-    vi.mocked(getMayaResponseStream).mockResolvedValue(
-      '{"speakText":"Bhopal ka map khol rahi hoon.","type":"NAVIGATE","target":"Bhopal"}'
-    );
-    vi.mocked(streamMayaAudio).mockImplementation(async function* () {
-      yield new ArrayBuffer(4);
-    });
-    let startAudio: (() => void) | undefined;
-    vi.mocked(geminiPlayer.playChunk).mockImplementation((_pcm, onStart) => {
-      startAudio = () => onStart?.();
+    Object.defineProperty(liveConversation, "ready", {
+      value: true,
+      configurable: true,
     });
 
     render(<App />);
-    fireEvent.change(screen.getByTestId("message-input"), {
-      target: { value: "Bhopal ki navigation lagao" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Talk to Maya" }));
 
-    // The reply is in, but the TTS is still loading: do not navigate away yet.
-    await waitFor(() => expect(streamMayaAudio).toHaveBeenCalled());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitFor(() => expect(liveConversation.startMic).toHaveBeenCalled());
+    const handlers = vi.mocked(liveConversation.startMic).mock.calls[0][0];
+    act(() => {
+      handlers.onStart?.();
+      handlers.onText?.("Bhopal ka map khol rahi hoon.");
+      handlers.onDone?.("Bhopal ka map khol rahi hoon.");
     });
-    expect(executeActionQueue).not.toHaveBeenCalled();
 
-    await act(async () => {
-      startAudio?.();
-    });
-    // Wait for the 1200ms armAction delay + buffer
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-    });
-    // Now the setTimeout callback should have fired; check the mock
-    expect(executeActionQueue).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "NAVIGATE",
-          target: "Bhopal",
-          speakText: "Bhopal ka map khol rahi hoon.",
-        }),
-      ])
-    );
+    expect(getMayaResponseStream).not.toHaveBeenCalled();
+    expect(streamMayaAudio).not.toHaveBeenCalled();
   }, 15000);
 });

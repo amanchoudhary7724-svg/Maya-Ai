@@ -23,6 +23,8 @@ export const VOICE_API_KEY_STORAGE = "maya_voice_api_key";
 export const NVIDIA_KEY_STORAGE = "maya_nvidia_api_key";
 export const VOICE_STORAGE = "maya_selected_voice";
 export const DELAY_TASKS_STORAGE = "maya_delay_tasks";
+export const LOCAL_LLAMA_URL_STORAGE = "maya_local_llama_url";
+export const LOCAL_UNCENSORED_STORAGE = "maya_local_uncensored_mode";
 
 // Broker API keys for trading
 export const BROKER_TYPE_STORAGE = "maya_broker_type";        // "zerodha" | "upstox" | "alpaca" | "paper"

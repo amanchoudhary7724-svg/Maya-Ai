@@ -17,7 +17,8 @@ interface MayaAutomationPluginInterface {
   openOverlaySettings(): Promise<{ status: string }>;
 }
 
-const MayaAutomation = registerPlugin<MayaAutomationPluginInterface>('MayaAutomation');
+const MayaAutomation = ((globalThis as any).__mayaAutomationPlugin ??=
+  registerPlugin<MayaAutomationPluginInterface>('MayaAutomation'));
 
 interface PermissionSetupModalProps {
   isOpen: boolean;

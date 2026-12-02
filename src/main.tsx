@@ -2,6 +2,10 @@ import { StrictMode, Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import "./index.css";
+import { voiceTelemetry } from "./services/voiceTelemetry";
+
+// Expose for debugging
+(window as any).voiceTelemetry = voiceTelemetry;
 
 // Prevent benign ResizeObserver loop notifications from bubbling as uncaught window errors
 window.addEventListener("error", (event) => {

@@ -10,7 +10,6 @@
  */
 
 import { getGeminiApiKey } from "./geminiService";
-import { generateAnimatedWebsite } from "./devAgentService";
 import {
   isNativeAndroid,
   saveAndOpenGeneratedWebsite,
@@ -21,7 +20,21 @@ import {
   checkSystemPermissions,
   openAutoStartSettings,
   requestBatteryWhitelist,
+  artemisPing,
+  artemisDump,
+  artemisSnapshot,
+  artemisDumpXml,
+  artemisTap,
+  artemisDoubleTap,
+  artemisLongPress,
+  artemisSwipe,
+  artemisType,
+  artemisClear,
+  artemisClipboard,
+  artemisGlobal,
 } from "./nativeBridge";
+import { generateCorrelationId, logCorrelation } from "../utils/correlation";
+import { executeBrowserAction, type BrowserAction } from "./browserControlService";
 
 export {
   openAccessibilitySettings,
@@ -45,6 +58,11 @@ export type AssistantIntentType =
   | "TAP"
   | "TYPE"
   | "LAUNCH_APP"
+  | "CLOSE_NAMED_APP"
+  | "CLOSE_CURRENT_APP"
+  | "RETURN_TO_MAYA"
+  | "GO_HOME"
+  | "UNKNOWN_COMMAND"
   | "PRESS_HOME"
   | "PRESS_BACK"
   | "OPEN_NOTIFICATIONS"
@@ -72,164 +90,78 @@ export type AssistantIntentType =
   | "GENERATE_AND_UPLOAD_VIDEO"
   | "DEV_AGENT_BUILD_WEBSITE"
   | "SELF_MODIFY"
-  | "NONE";
-
-export interface AssistantActionPayload {
-  contactName?: string;
-  message?: string;
-  query?: string;
-  phone?: string;
-  mediaType?: "photo" | "document" | "video";
-  filePath?: string;
-  caption?: string;
-  durationSec?: number;
-  action?: "change" | "remove";
-  photoPath?: string;
-  [key: string]: unknown;
-}
-
-export interface AssistantAction {
-  type: AssistantIntentType;
-  target?: string;
-  payload?: string | AssistantActionPayload;
-  /** Screen coordinates for TAP. */
-  x?: number;
-  y?: number;
-  /** Direction for SCROLL: up, down, left, right */
-  direction?: "up" | "down" | "left" | "right";
-  /** Action for GLOBAL_ACTION: HOME, BACK, RECENTS, NOTIFICATIONS */
-  action?: "HOME" | "BACK" | "RECENTS" | "NOTIFICATIONS";
-  /** Enable/disable for TORCH */
-  enable?: boolean;
-  /** Action for VOLUME: up, down, mute, set */
-  volumeAction?: "up" | "down" | "mute" | "set";
-  /** Volume level (optional, percent for `set`) */
-  level?: number;
-  speakText: string;
-}
-
-/** Multi-action response: either a single action or an array for compound commands. */
-export type AssistantResponse = AssistantAction | AssistantAction[];
-
-/** Parses model output into one or more structured actions. */
-export function parseAssistantResponse(rawText: string): AssistantResponse {
-  const jsonMatch =
-    rawText.match(/```(?:json)?\s*([\s\S]*?)\s*```/) ||
-    rawText.match(/\[[\s\S]*\]/) || // Array first, since object also matches
-    rawText.match(/\{[\s\S]*\}/);
-
-  if (jsonMatch) {
-    const body = (jsonMatch[1] || jsonMatch[0])
-      .replace(/,\s*([}\]])/g, "$1");
-    try {
-      const parsed = JSON.parse(body);
-      // Handle array of actions (multi-command)
-      if (Array.isArray(parsed)) {
-        return parsed
-          .map((item) => parseSingleAction(item))
-          .filter((a): a is AssistantAction => a !== null);
-      }
-      // Single action
-      const single = parseSingleAction(parsed);
-      return single ?? { type: "NONE", speakText: rawText };
-    } catch {
-      // Malformed JSON: fall through.
-    }
-  }
-
-  const callMatch = rawText.match(/(?:call|dial)\s+([+\d\s-]{7,15})/i);
-  if (callMatch) {
-    return {
-      type: "CALL",
-      target: callMatch[1].trim(),
-      speakText: rawText.replace(callMatch[0], "").trim() || "Calling now.",
-    };
-  }
-
-  return { type: "NONE", speakText: rawText };
-}
-
-/** Parses a single action object; returns null if invalid. */
-function parseSingleAction(parsed: any): AssistantAction | null {
-  // Always extract speakText if present, even for unknown action types
-  const speakText = typeof parsed.speakText === "string" ? parsed.speakText : "";
-  const type = String(parsed.type || "").toUpperCase() as AssistantIntentType;
-  if (!INTENT_TYPES.includes(type)) {
-    // Unknown type but we have speakText: return NONE with the extracted speakText
-    return speakText ? { type: "NONE", speakText } : null;
-  }
-  if (typeof parsed.speakText !== "string") {
-    return null;
-  }
-  const payload =
-    typeof parsed.payload === "string" ||
-    (parsed.payload &&
-      typeof parsed.payload === "object" &&
-      !Array.isArray(parsed.payload))
-      ? (parsed.payload as AssistantAction["payload"])
-      : undefined;
-  const direction = ["up", "down", "left", "right"].includes(parsed.direction)
-    ? (parsed.direction as AssistantAction["direction"])
-    : undefined;
-  const globalAction = ["HOME", "BACK", "RECENTS", "NOTIFICATIONS"].includes(
-    String(parsed.action ?? "").toUpperCase()
-  )
-    ? (String(parsed.action).toUpperCase() as AssistantAction["action"])
-    : undefined;
-  const volumeAction = ["up", "down", "mute", "set"].includes(parsed.volumeAction)
-    ? (parsed.volumeAction as AssistantAction["volumeAction"])
-    : undefined;
-
-  return {
-    type,
-    speakText: parsed.speakText,
-    target: typeof parsed.target === "string" ? parsed.target : undefined,
-    payload,
-    x: typeof parsed.x === "number" ? parsed.x : undefined,
-    y: typeof parsed.y === "number" ? parsed.y : undefined,
-    direction,
-    action: globalAction,
-    enable: typeof parsed.enable === "boolean" ? parsed.enable : undefined,
-    volumeAction,
-    level: typeof parsed.level === "number" ? parsed.level : undefined,
-  };
-}
-
-const INTENT_TYPES: AssistantIntentType[] = [
-  "CALL",
-  "WHATSAPP",
-  "NAVIGATE",
-  "OPEN_URL",
-  "SEARCH",
-  "TAP",
-  "TYPE",
-  "LAUNCH_APP",
-  "PRESS_HOME",
-  "PRESS_BACK",
-  "OPEN_NOTIFICATIONS",
-  "OPEN_RECENTS",
-  "SCROLL",
-  "TORCH",
-  "VOLUME",
-  "AUTO_FLOW",
-  "WHATSAPP_AUDIO_CALL",
-  "WHATSAPP_VIDEO_CALL",
-  "WHATSAPP_SEND_MEDIA",
-  "WHATSAPP_VOICE_NOTE",
-  "WHATSAPP_SEND_ATTACHMENT",
-  "WHATSAPP_MANAGE_PROFILE",
-  "YOUTUBE_SEARCH_PLAY",
-  "YOUTUBE_PLAY_PAUSE",
-  "YOUTUBE_NEXT_VIDEO",
-  "YOUTUBE_SKIP_AD",
-  "YOUTUBE_SHORTS_SCROLL",
-  "YOUTUBE_LIKE",
-  "YOUTUBE_FULLSCREEN",
-  "GENERATE_AND_UPLOAD_VIDEO",
-  "DEV_AGENT_BUILD_WEBSITE",
-  "SELF_MODIFY",
-  "NONE",
-];
+  | "NONE"
+  | "ARTEMIS_PING"
+  | "ARTEMIS_DUMP"
+  | "ARTEMIS_SNAPSHOT"
+  | "ARTEMIS_DUMP_XML"
+  | "ARTEMIS_TAP"
+  | "ARTEMIS_DOUBLE_TAP"
+  | "ARTEMIS_LONG_PRESS"
+  | "ARTEMIS_SWIPE"
+  | "ARTEMIS_TYPE"
+  | "ARTEMIS_CLEAR"
+  | "ARTEMIS_CLIPBOARD"
+  | "ARTEMIS_GLOBAL"
+  | "BROWSER_OPEN"
+  | "BROWSER_SEARCH"
+  | "BROWSER_CLICK"
+  | "BROWSER_TYPE"
+  | "BROWSER_SCROLL"
+  | "BROWSER_BACK"
+  | "BROWSER_FORWARD"
+  | "BROWSER_REFRESH"
+  | "BROWSER_NEW_TAB"
+  | "BROWSER_CLOSE_TAB"
+  | "BROWSER_SWITCH_TAB"
+  | "BROWSER_NAVIGATE"
+  // Account management
+  | "BROWSER_ACCOUNT_CREATE"
+  | "BROWSER_ACCOUNT_LOGIN"
+  | "BROWSER_ACCOUNT_LOGOUT"
+  | "BROWSER_ACCOUNT_SWITCH"
+  // Settings control
+  | "BROWSER_SETTINGS_OPEN"
+  | "BROWSER_SETTINGS_CONTROL"
+  // History management
+  | "BROWSER_HISTORY_VIEW"
+  | "BROWSER_HISTORY_DELETE"
+  | "BROWSER_HISTORY_DELETE_RANGE"
+  | "BROWSER_HISTORY_DELETE_ALL"
+  // Autofill
+  | "BROWSER_AUTOFILL_ENABLE"
+  | "BROWSER_AUTOFILL_DISABLE"
+  | "BROWSER_AUTOFILL_FILL"
+  | "BROWSER_AUTOFILL_MANAGE"
+  // Copy / paste
+  | "BROWSER_COPY"
+  | "BROWSER_PASTE"
+  | "BROWSER_COPY_SELECTED"
+  | "BROWSER_PASTE_TO_FIELD"
+  // Form filling
+  | "BROWSER_FILL_FORM"
+  | "BROWSER_FILL_FIELD"
+  | "BROWSER_FORM_SUBMIT"
+  // Research
+  | "BROWSER_RESEARCH"
+  | "BROWSER_RESEARCH_EXTRACT"
+  | "BROWSER_RESEARCH_SUMMARIZE"
+  // Installed browsers
+  | "BROWSER_DETECT_INSTALLED"
+  | "BROWSER_LAUNCH_INSTALLED"
+  // YouTube automation
+  | "OPEN_YOUTUBE"
+  | "YOUTUBE_SEARCH"
+  | "SEARCH_VIDEO"
+  | "PLAY_VIDEO"
+  // Phone calling
+  | "OPEN_DIALER"
+  | "CALL_NUMBER"
+  | "CALL_CONTACT"
+  | "SEARCH_CONTACT"
+  | "END_CALL"
+  | "SEARCH_IN_APP"
+  | "PLAY_MEDIA";
 
 /** Actions the Accessibility Service can run directly inside the APK. */
 const NATIVE_ACTION_TYPES: AssistantIntentType[] = [
@@ -238,6 +170,10 @@ const NATIVE_ACTION_TYPES: AssistantIntentType[] = [
   "TAP",
   "TYPE",
   "LAUNCH_APP",
+  "CLOSE_NAMED_APP",
+  "CLOSE_CURRENT_APP",
+  "RETURN_TO_MAYA",
+  "GO_HOME",
   "PRESS_HOME",
   "PRESS_BACK",
   "OPEN_NOTIFICATIONS",
@@ -261,6 +197,31 @@ const NATIVE_ACTION_TYPES: AssistantIntentType[] = [
   "YOUTUBE_FULLSCREEN",
   "GENERATE_AND_UPLOAD_VIDEO",
   "DEV_AGENT_BUILD_WEBSITE",
+  "ARTEMIS_PING",
+  "ARTEMIS_DUMP",
+  "ARTEMIS_SNAPSHOT",
+  "ARTEMIS_DUMP_XML",
+  "ARTEMIS_TAP",
+  "ARTEMIS_DOUBLE_TAP",
+  "ARTEMIS_LONG_PRESS",
+  "ARTEMIS_SWIPE",
+  "ARTEMIS_TYPE",
+  "ARTEMIS_CLEAR",
+  "ARTEMIS_CLIPBOARD",
+  "ARTEMIS_GLOBAL",
+  // YouTube automation
+  "OPEN_YOUTUBE",
+  "YOUTUBE_SEARCH",
+  "SEARCH_VIDEO",
+  "PLAY_VIDEO",
+  // Phone calling
+  "OPEN_DIALER",
+  "CALL_NUMBER",
+  "CALL_CONTACT",
+  "SEARCH_CONTACT",
+  "END_CALL",
+  "SEARCH_IN_APP",
+  "PLAY_MEDIA",
 ];
 
 const isMobileDevice = (): boolean => {
@@ -356,6 +317,19 @@ const FOREGROUND_ACTION_TYPES: AssistantIntentType[] = [
   "NAVIGATE",
   "OPEN_URL",
   "SEARCH",
+  // YouTube automation
+  "OPEN_YOUTUBE",
+  "YOUTUBE_SEARCH",
+  "SEARCH_VIDEO",
+  "PLAY_VIDEO",
+  // Phone calling
+  "OPEN_DIALER",
+  "CALL_NUMBER",
+  "CALL_CONTACT",
+  "SEARCH_CONTACT",
+  "END_CALL",
+  "SEARCH_IN_APP",
+  "PLAY_MEDIA",
 ];
 
 /**
@@ -376,13 +350,201 @@ export async function executeAndroidAction(action: AssistantAction): Promise<boo
       const prompt = action.target?.trim() || payloadPrompt.trim();
       const apiKey = getGeminiApiKey();
       if (!apiKey || !prompt) return false;
+      const { generateAnimatedWebsite } = await import("./devAgentService");
       const html = await generateAnimatedWebsite(apiKey, prompt);
       const saved = await saveAndOpenGeneratedWebsite(html);
       return saved.success;
     }
 
+    const startMs = Date.now();
+
+    // Artemis helper actions — route with automatic fallback to Native Accessibility
+    if (action.type === "ARTEMIS_PING") {
+      const result = await artemisPing();
+      console.log(`[Router] ARTEMIS_PING completed in ${Date.now() - startMs}ms (success=${result.success})`);
+      return result.success;
+    }
+    if (action.type === "ARTEMIS_DUMP") {
+      const result = await artemisDump();
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_DUMP completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_DUMP failed or helper unreachable; falling back to native DUMP_SCREEN`);
+      return await sendToNativeAutomation({ type: "DUMP_SCREEN" });
+    }
+    if (action.type === "ARTEMIS_TAP") {
+      const x = typeof action.x === "number" ? action.x : 0;
+      const y = typeof action.y === "number" ? action.y : 0;
+      const result = await artemisTap(x, y);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_TAP (${x}, ${y}) completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_TAP failed or helper unreachable; falling back to native TAP`);
+      return await sendToNativeAutomation({ type: "TAP", x, y });
+    }
+    if (action.type === "ARTEMIS_SWIPE") {
+      const x1 = typeof action.x === "number" ? action.x : 0;
+      const y1 = typeof action.y === "number" ? action.y : 0;
+      const x2 = (action.payload && typeof action.payload === "object" && "x2" in action.payload)
+        ? (action.payload as any).x2
+        : 0;
+      const y2 = (action.payload && typeof action.payload === "object" && "y2" in action.payload)
+        ? (action.payload as any).y2
+        : 0;
+      const result = await artemisSwipe(x1, y1, x2, y2);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_SWIPE completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_SWIPE failed or helper unreachable; falling back to native SCROLL`);
+      const dir = action.direction || "down";
+      return await sendToNativeAutomation({ type: "SCROLL", direction: dir });
+    }
+    if (action.type === "ARTEMIS_TYPE") {
+      const text = typeof action.target === "string" ? action.target : "";
+      const append = (action.payload && typeof action.payload === "object" && "append" in action.payload)
+        ? (action.payload as any).append
+        : false;
+      const result = await artemisType(text, append);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_TYPE completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_TYPE failed or helper unreachable; falling back to native TYPE`);
+      return await sendToNativeAutomation({ type: "TYPE", payload: text });
+    }
+    if (action.type === "ARTEMIS_GLOBAL") {
+      const actionName = typeof action.action === "string" ? action.action : "HOME";
+      const result = await artemisGlobal(actionName);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_GLOBAL (${actionName}) completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_GLOBAL failed or helper unreachable; falling back to native GLOBAL_ACTION`);
+      return await sendToNativeAutomation({ type: "GLOBAL_ACTION", action: actionName as any });
+    }
+    if (action.type === "ARTEMIS_SNAPSHOT") {
+      const result = await artemisSnapshot();
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_SNAPSHOT completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_SNAPSHOT failed or helper unreachable; falling back to native DUMP_SCREEN`);
+      return await sendToNativeAutomation({ type: "DUMP_SCREEN" });
+    }
+    if (action.type === "ARTEMIS_DUMP_XML") {
+      const result = await artemisDumpXml();
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_DUMP_XML completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_DUMP_XML failed or helper unreachable; falling back to native DUMP_SCREEN`);
+      return await sendToNativeAutomation({ type: "DUMP_SCREEN" });
+    }
+    if (action.type === "ARTEMIS_DOUBLE_TAP") {
+      const x = typeof action.x === "number" ? action.x : 0;
+      const y = typeof action.y === "number" ? action.y : 0;
+      const result = await artemisDoubleTap(x, y);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_DOUBLE_TAP (${x}, ${y}) completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_DOUBLE_TAP failed or helper unreachable; falling back to native TAP`);
+      return await sendToNativeAutomation({ type: "TAP", x, y });
+    }
+    if (action.type === "ARTEMIS_LONG_PRESS") {
+      const x = typeof action.x === "number" ? action.x : 0;
+      const y = typeof action.y === "number" ? action.y : 0;
+      const duration = (action.payload && typeof action.payload === "object" && "duration" in action.payload)
+        ? (action.payload as any).duration
+        : 500;
+      const result = await artemisLongPress(x, y, duration);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_LONG_PRESS (${x}, ${y}) completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_LONG_PRESS failed or helper unreachable; falling back to native TAP`);
+      return await sendToNativeAutomation({ type: "TAP", x, y });
+    }
+    if (action.type === "ARTEMIS_CLEAR") {
+      const result = await artemisClear();
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_CLEAR completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_CLEAR failed or helper unreachable; falling back to native TYPE (empty)`);
+      return await sendToNativeAutomation({ type: "TYPE", payload: "" });
+    }
+    if (action.type === "ARTEMIS_CLIPBOARD") {
+      const text = typeof action.target === "string" ? action.target : "";
+      const result = await artemisClipboard(text);
+      if (result.success) {
+        console.log(`[Router] ARTEMIS_CLIPBOARD completed in ${Date.now() - startMs}ms`);
+        return true;
+      }
+      console.warn(`[Router] ARTEMIS_CLIPBOARD failed or helper unreachable`);
+      return false;
+    }
+
+    // Browser control — real-time human-like browser automation
+    const BROWSER_ACTION_TYPES: AssistantIntentType[] = [
+      "BROWSER_OPEN",
+      "BROWSER_SEARCH",
+      "BROWSER_CLICK",
+      "BROWSER_TYPE",
+      "BROWSER_SCROLL",
+      "BROWSER_BACK",
+      "BROWSER_FORWARD",
+      "BROWSER_REFRESH",
+      "BROWSER_NEW_TAB",
+      "BROWSER_CLOSE_TAB",
+      "BROWSER_SWITCH_TAB",
+      "BROWSER_NAVIGATE",
+      // Account management
+      "BROWSER_ACCOUNT_CREATE",
+      "BROWSER_ACCOUNT_LOGIN",
+      "BROWSER_ACCOUNT_LOGOUT",
+      "BROWSER_ACCOUNT_SWITCH",
+      // Settings control
+      "BROWSER_SETTINGS_OPEN",
+      "BROWSER_SETTINGS_CONTROL",
+      // History management
+      "BROWSER_HISTORY_VIEW",
+      "BROWSER_HISTORY_DELETE",
+      "BROWSER_HISTORY_DELETE_RANGE",
+      "BROWSER_HISTORY_DELETE_ALL",
+      // Autofill
+      "BROWSER_AUTOFILL_ENABLE",
+      "BROWSER_AUTOFILL_DISABLE",
+      "BROWSER_AUTOFILL_FILL",
+      "BROWSER_AUTOFILL_MANAGE",
+      // Copy / paste
+      "BROWSER_COPY",
+      "BROWSER_PASTE",
+      "BROWSER_COPY_SELECTED",
+      "BROWSER_PASTE_TO_FIELD",
+      // Form filling
+      "BROWSER_FILL_FORM",
+      "BROWSER_FILL_FIELD",
+      "BROWSER_FORM_SUBMIT",
+      // Research
+      "BROWSER_RESEARCH",
+      "BROWSER_RESEARCH_EXTRACT",
+      "BROWSER_RESEARCH_SUMMARIZE",
+      // Installed browsers
+      "BROWSER_DETECT_INSTALLED",
+      "BROWSER_LAUNCH_INSTALLED",
+    ];
+    if (BROWSER_ACTION_TYPES.includes(action.type)) {
+      const result = await executeBrowserAction(action as BrowserAction);
+      console.log(`[Router] Browser action ${action.type} completed in ${Date.now() - startMs}ms (success=${result.success})`);
+      return result.success;
+    }
+
     if (NATIVE_ACTION_TYPES.includes(action.type) && isNativeAndroid()) {
-      return await sendToNativeAutomation({
+      const res = await sendToNativeAutomation({
         type: action.type,
         target: action.target,
         payload: action.payload,
@@ -394,6 +556,8 @@ export async function executeAndroidAction(action: AssistantAction): Promise<boo
         volumeAction: action.volumeAction,
         level: action.level,
       });
+      console.log(`[Router] Native action ${action.type} completed in ${Date.now() - startMs}ms (success=${res})`);
+      return res;
     }
 
     const mobile = isMobileDevice();
@@ -415,117 +579,181 @@ export async function executeAndroidAction(action: AssistantAction): Promise<boo
 }
 
 /**
- * Executes a queue of actions with proper parallelization:
- * - Background actions (torch, volume, brightness, etc.) fire in parallel
- * - Foreground actions (WhatsApp, calls, app launches) run sequentially
- * Returns array of results in order.
+ * Executes a batch of actions: background actions (torch/volume/etc.) run in
+ * parallel, foreground actions run sequentially. Returns an array of booleans
+ * indicating success per action.
  */
-export async function executeActionQueue(actions: AssistantAction[]): Promise<boolean[]> {
-  const background = actions.filter((a) => BACKGROUND_ACTION_TYPES.includes(a.type));
-  const foreground = actions.filter((a) => FOREGROUND_ACTION_TYPES.includes(a.type));
-  const other = actions.filter(
-    (a) => !BACKGROUND_ACTION_TYPES.includes(a.type) && !FOREGROUND_ACTION_TYPES.includes(a.type)
-  );
+export async function executeActionQueue(
+  actions: AssistantAction[]
+): Promise<boolean[]> {
+  const background: AssistantAction[] = [];
+  const foreground: AssistantAction[] = [];
 
-  // Fire background immediately in parallel
-  const bgPromises = background.map((a) => executeAndroidAction(a));
-
-  // Run foreground + other sequentially
-  const seqActions = [...foreground, ...other];
-  const seqResults: boolean[] = [];
-  for (const a of seqActions) {
-    seqResults.push(await executeAndroidAction(a));
+  for (const a of actions) {
+    if (BACKGROUND_ACTION_TYPES.includes(a.type)) {
+      background.push(a);
+    } else {
+      foreground.push(a);
+    }
   }
 
-  const bgResults = await Promise.all(bgPromises);
-  return [...bgResults, ...seqResults];
+  const backgroundResults = await Promise.all(
+    background.map((a) => executeAndroidAction(a))
+  );
+  const foregroundResults: boolean[] = [];
+  for (const a of foreground) {
+    foregroundResults.push(await executeAndroidAction(a));
+  }
+
+  return [...backgroundResults, ...foregroundResults];
 }
 
 /**
- * Reads the `speakText` value out of a JSON reply that is still arriving, so
- * TTS can start before `type` / `target` have finished streaming. Returns the
- * raw text unchanged for normal (non-JSON) conversation.
+ * Extracts the spoken text from a streaming JSON reply while it is still
+ * being generated. Handles incomplete JSON, fenced code blocks, plain
+ * conversation, and strips [VISION_MOOD: ...] tags.
  */
-export function extractSpeakText(raw: string): string {
-  let result = raw;
-  const keyAt = raw.indexOf('"speakText"');
-  if (keyAt >= 0) {
-    const colon = raw.indexOf(":", keyAt + 11);
-    if (colon < 0) return "";
-    const quote = raw.indexOf('"', colon + 1);
-    if (quote < 0) return "";
-    result = decodePartialString(raw.slice(quote + 1));
-  } else {
-    const trimmed = raw.trimStart();
-    if (trimmed.includes("{") || trimmed.includes("```")) return "";
+export function extractSpeakText(rawText: string): string {
+  // Strip vision mood tags first
+  const cleaned = rawText.replace(/\[VISION_MOOD:\s*[^\]]*\]/gi, "").trim();
+
+  // Try to extract speakText from JSON (complete or incomplete streaming JSON).
+  // Matches both `"speakText":"value"` and incomplete `"speakText":"value` (no closing quote).
+  const speakMatch = cleaned.match(/"speakText"\s*:\s*"([^"]*)"?/);
+  if (speakMatch) {
+    return speakMatch[1].trim();
   }
-  return result.replace(/\[(?:MOOD ADAPTER|ACTIVE_APP):[^\]]*\]/gi, "").trim();
+
+  // If there's JSON-like content but no speakText yet, stay silent
+  if (cleaned.includes("{") || cleaned.includes("```json")) {
+    return "";
+  }
+
+  // Plain conversation: return as-is
+  return cleaned;
 }
 
-/** Decodes a JSON string body that may be cut off mid-escape. */
-function decodePartialString(source: string): string {
-  let out = "";
-  for (let i = 0; i < source.length; i += 1) {
-    const char = source[i];
-    if (char === '"') break;
-    if (char !== "\\") {
-      out += char;
-      continue;
+/**
+ * A single structured action the assistant can request the device to perform.
+ */
+export interface AssistantAction {
+  type: AssistantIntentType;
+  target?: string;
+  payload?: AssistantActionPayload | string | Record<string, any>;
+  speakText?: string;
+  x?: number;
+  y?: number;
+  direction?: "up" | "down" | "left" | "right";
+  action?: string;
+  enable?: boolean;
+  volumeAction?: "up" | "down" | "mute";
+  level?: number;
+}
+
+/**
+ * Free-form payload object carried by an AssistantAction.
+ * WhatsApp/media actions use contactName, message, phone, mediaType, filePath, etc.
+ */
+export interface AssistantActionPayload {
+  contactName?: string;
+  message?: string;
+  phone?: string;
+  mediaType?: "photo" | "document" | "video";
+  filePath?: string;
+  caption?: string;
+  query?: string;
+  [key: string]: any;
+}
+
+/**
+ * A model reply may contain a single action or an array of actions.
+ */
+export type AssistantResponse = AssistantAction | AssistantAction[];
+
+/**
+ * Parses a model reply (plain text, fenced JSON, or JSON array) into
+ * AssistantAction(s). Unknown action types are downgraded to NONE while
+ * preserving any speakText for TTS.
+ */
+export function parseAssistantResponse(raw: string): AssistantResponse {
+  let cleaned = raw.trim();
+
+  // Strip markdown fences
+  cleaned = cleaned.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+
+    if (Array.isArray(parsed)) {
+      return parsed.map((entry) => normalizeAction(entry));
     }
-    const next = source[i + 1];
-    if (next === undefined) break;
-    if (next === "u") {
-      const hex = source.slice(i + 2, i + 6);
-      if (hex.length < 4) break;
-      const code = Number.parseInt(hex, 16);
-      if (Number.isNaN(code)) break;
-      out += String.fromCharCode(code);
-      i += 5;
-      continue;
-    }
-    const escapes: Record<string, string> = {
-      n: "\n",
-      r: "\r",
-      t: "\t",
-      b: "\b",
-      f: "\f",
-      '"': '"',
-      "\\": "\\",
-      "/": "/",
+
+    return normalizeAction(parsed);
+  } catch {
+    // Not JSON — treat as plain conversation
+    return {
+      type: "NONE",
+      speakText: cleaned,
     };
-    out += escapes[next] ?? next;
-    i += 1;
   }
-  return out;
 }
 
-/**
- * Executes a batch of actions with proper parallelization:
- * - Background actions (torch, volume, brightness, etc.) fire in parallel
- * - Foreground actions (WhatsApp, calls, app launches) run sequentially
- * Returns { succeeded: number; failed: number }.
- */
-export async function executeActionBatch(actions: AssistantAction[]): Promise<{ succeeded: number; failed: number }> {
-  const background = actions.filter((a) => BACKGROUND_ACTION_TYPES.includes(a.type));
-  const foreground = actions.filter((a) => FOREGROUND_ACTION_TYPES.includes(a.type));
-  const other = actions.filter(
-    (a) => !BACKGROUND_ACTION_TYPES.includes(a.type) && !FOREGROUND_ACTION_TYPES.includes(a.type)
-  );
-
-  // Fire background immediately in parallel
-  const bgResults = await Promise.allSettled(background.map((a) => executeAndroidAction(a)));
-  let succeeded = bgResults.filter((r) => r.status === "fulfilled" && r.value === true).length;
-  let failed = bgResults.filter((r) => r.status === "rejected" || r.value === false).length;
-
-  // Run foreground + other sequentially
-  const seqActions = [...foreground, ...other];
-  for (const action of seqActions) {
-    try {
-      const ok = await executeAndroidAction(action);
-      if (ok) succeeded++; else failed++;
-    } catch {
-      failed++;
-    }
+function normalizeAction(entry: any): AssistantAction {
+  if (!entry || typeof entry !== "object") {
+    return { type: "NONE", speakText: String(entry ?? "") };
   }
-  return { succeeded, failed };
+
+  const type = entry.type || "NONE";
+  const validTypes: Set<string> = new Set([
+    "CALL", "WHATSAPP", "NAVIGATE", "OPEN_URL", "SEARCH", "TAP", "TYPE",
+    "LAUNCH_APP", "CLOSE_NAMED_APP", "CLOSE_CURRENT_APP", "RETURN_TO_MAYA",
+    "GO_HOME", "PRESS_HOME", "PRESS_BACK", "OPEN_NOTIFICATIONS", "OPEN_RECENTS",
+    "SCROLL", "TORCH", "VOLUME", "BRIGHTNESS", "BLUETOOTH", "WIFI", "AUTO_FLOW",
+    "WHATSAPP_AUDIO_CALL", "WHATSAPP_VIDEO_CALL", "WHATSAPP_SEND_MEDIA",
+    "WHATSAPP_VOICE_NOTE", "WHATSAPP_SEND_ATTACHMENT", "WHATSAPP_MANAGE_PROFILE",
+    "YOUTUBE_SEARCH_PLAY", "YOUTUBE_PLAY_PAUSE", "YOUTUBE_NEXT_VIDEO",
+    "YOUTUBE_SKIP_AD", "YOUTUBE_SHORTS_SCROLL", "YOUTUBE_LIKE",
+    "YOUTUBE_FULLSCREEN", "GENERATE_AND_UPLOAD_VIDEO", "DEV_AGENT_BUILD_WEBSITE",
+    "SELF_MODIFY", "NONE", "ARTEMIS_PING", "ARTEMIS_DUMP", "ARTEMIS_SNAPSHOT",
+    "ARTEMIS_DUMP_XML", "ARTEMIS_TAP", "ARTEMIS_DOUBLE_TAP", "ARTEMIS_LONG_PRESS",
+    "ARTEMIS_SWIPE", "ARTEMIS_TYPE", "ARTEMIS_CLEAR", "ARTEMIS_CLIPBOARD",
+    "ARTEMIS_GLOBAL", "BROWSER_OPEN", "BROWSER_SEARCH", "BROWSER_CLICK",
+    "BROWSER_TYPE", "BROWSER_SCROLL", "BROWSER_BACK", "BROWSER_FORWARD",
+    "BROWSER_REFRESH", "BROWSER_NEW_TAB", "BROWSER_CLOSE_TAB",
+    "BROWSER_SWITCH_TAB", "BROWSER_NAVIGATE", "BROWSER_ACCOUNT_CREATE",
+    "BROWSER_ACCOUNT_LOGIN", "BROWSER_ACCOUNT_LOGOUT", "BROWSER_ACCOUNT_SWITCH",
+    "BROWSER_SETTINGS_OPEN", "BROWSER_SETTINGS_CONTROL", "BROWSER_HISTORY_VIEW",
+    "BROWSER_HISTORY_DELETE", "BROWSER_HISTORY_DELETE_RANGE",
+    "BROWSER_HISTORY_DELETE_ALL", "BROWSER_AUTOFILL_ENABLE",
+    "BROWSER_AUTOFILL_DISABLE", "BROWSER_AUTOFILL_FILL",
+    "BROWSER_AUTOFILL_MANAGE", "BROWSER_COPY", "BROWSER_PASTE",
+    "BROWSER_COPY_SELECTED", "BROWSER_PASTE_TO_FIELD", "BROWSER_FILL_FORM",
+    "BROWSER_FILL_FIELD", "BROWSER_FORM_SUBMIT", "BROWSER_RESEARCH",
+    "BROWSER_RESEARCH_EXTRACT", "BROWSER_RESEARCH_SUMMARIZE",
+    "BROWSER_DETECT_INSTALLED", "BROWSER_LAUNCH_INSTALLED", "OPEN_YOUTUBE",
+    "YOUTUBE_SEARCH", "SEARCH_VIDEO", "PLAY_VIDEO", "OPEN_DIALER",
+    "CALL_NUMBER", "CALL_CONTACT", "SEARCH_CONTACT", "END_CALL",
+    "SEARCH_IN_APP", "PLAY_MEDIA",
+  ]);
+
+  if (!validTypes.has(String(type))) {
+    return {
+      type: "NONE",
+      speakText: entry.speakText ?? "",
+    };
+  }
+
+  return {
+    type: type as AssistantIntentType,
+    target: entry.target ?? undefined,
+    payload: entry.payload ?? undefined,
+    speakText: entry.speakText ?? "",
+    x: entry.x ?? undefined,
+    y: entry.y ?? undefined,
+    direction: entry.direction ?? undefined,
+    action: entry.action ?? undefined,
+    enable: entry.enable ?? undefined,
+    volumeAction: entry.volumeAction ?? undefined,
+    level: entry.level ?? undefined,
+  };
 }

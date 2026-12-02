@@ -1,14 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Mic, Send } from "lucide-react";
+import { Camera, Eye, Mic, Send } from "lucide-react";
 
 interface ControlDockProps {
   onSendMessage: (text: string) => void;
   onMicClick: () => void;
+  onCameraClick?: () => void;
+  onWatchClick?: () => void;
   statusText?: string;
   isListening?: boolean;
   isSpeaking?: boolean;
   /** True whenever the microphone is open (including while Maya speaks). */
   micActive?: boolean;
+  /** True when the camera is active for visual awareness. */
+  cameraActive?: boolean;
+  /** True when Maya is continuously watching the camera. */
+  watchMode?: boolean;
   /** Live speech-recognition text; mirrored into the composer while it arrives. */
   draftTranscript?: string;
 }
@@ -20,10 +26,14 @@ interface ControlDockProps {
 export const ControlDock: React.FC<ControlDockProps> = ({
   onSendMessage,
   onMicClick,
+  onCameraClick,
+  onWatchClick,
   statusText = "Tap the mic or type below",
   isListening = false,
   isSpeaking = false,
   micActive = isListening,
+  cameraActive = false,
+  watchMode = false,
   draftTranscript = "",
 }) => {
   const [inputText, setInputText] = useState("");
@@ -54,8 +64,8 @@ export const ControlDock: React.FC<ControlDockProps> = ({
     <div className="fixed inset-x-0 bottom-0 z-20 w-full px-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-1">
       {/* Row: mic left, input+send right */}
       <div className="flex w-full items-end justify-between gap-3 max-w-4xl mx-auto">
-        {/* Left: Mic button only */}
-        <div className="flex items-end">
+        {/* Left: Mic + Camera buttons */}
+        <div className="flex items-end gap-2">
           <button
             type="button"
             onClick={onMicClick}
@@ -73,6 +83,38 @@ export const ControlDock: React.FC<ControlDockProps> = ({
             )}
             <Mic size={19} strokeWidth={2.2} className="relative" />
           </button>
+          {onCameraClick && (
+            <button
+              type="button"
+              onClick={onCameraClick}
+              aria-label={cameraActive ? "Turn off camera" : "Turn on camera"}
+              aria-pressed={cameraActive}
+              className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-all active:scale-95 ${
+                cameraActive ? "bg-emerald-500/80" : ""
+              }`}
+            >
+              <Camera size={19} strokeWidth={2.2} className="relative" />
+            </button>
+          )}
+          {onWatchClick && (
+            <button
+              type="button"
+              onClick={onWatchClick}
+              aria-label={watchMode ? "Stop watching" : "Start watching"}
+              aria-pressed={watchMode}
+              className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-all active:scale-95 ${
+                watchMode ? "bg-rose-500/80 animate-pulse" : ""
+              }`}
+            >
+              <Eye size={19} strokeWidth={2.2} className="relative" />
+            </button>
+          )}
+          {/* Status text showing errors/status */}
+          {statusText && (
+            <div className="flex items-center gap-2 px-3 py-1 bg-[#070b16]/80 border border-white/10 backdrop-blur-md min-w-[240px] rounded-full">
+              <span className="text-xs text-zinc-400">{statusText}</span>
+            </div>
+          )}
         </div>
 
         {/* Right: Text input + send */}

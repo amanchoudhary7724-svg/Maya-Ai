@@ -2,12 +2,15 @@
 import {
   Check,
   Database,
+  Keyboard,
+  Mic,
+  Power,
+  Send,
   Settings,
 } from "lucide-react";
 import {
   TalkingAvatar,
 } from "./components/TalkingAvatar";
-import { ControlDock } from "./components/ControlDock";
 import PermissionSetupModal from "./components/PermissionSetupModal";
 import { SettingsModal, VOICE_OPTIONS, type PersonalityMode, type SettingsPayload, type VoiceOption } from "./components/SettingsModal";
 import { MemoryModal } from "./components/MemoryModal";
@@ -33,13 +36,34 @@ import {
   type AssistantResponse,
 } from "./services/androidBridge";
 import {
+  resolveAppName,
+  makeEntry,
+  type AppCatalogEntry,
+} from "./services/appResolver";
+import {
+  classifyLocalIntent,
+  type ClassifiedIntent,
+} from "./services/localIntentRouter";
+import {
+  getInstalledApps,
+  closeApp,
+  closeCurrentApp,
+  returnToMaya,
+  goHome,
+  invalidateAppCatalog,
+  loadAppCatalog,
+} from "./services/nativeBridge";
+import {
+  describeChatError,
   getGeminiApiKey,
   getMayaResponseStream,
   getTtsFailure,
+  isGeminiAuthError,
   streamMayaAudio,
   type ChatHistoryMessage,
 } from "./services/geminiService";
 import { QuotaExhaustedError } from "./services/aiRouter";
+import { isLocalUncensoredMode } from "./services/aiProviderService";
 import {
   getCurrentMode,
   setCurrentMode,
@@ -66,6 +90,8 @@ import {
 import { micStream } from "./services/micStreamService";
 import { initWakeWordAndVADEngine } from "./services/nativeMicListener";
 import { runSkill, tradingSkill } from "./services/skills";
+import { cameraCapture } from "./services/cameraCaptureService";
+import { visionService } from "./services/visionService";
 import {
   isNativeAndroid,
   startWakeWordService,
@@ -92,13 +118,13 @@ import {
   automateWhatsAppSend,
   automateYouTubeSearchAndPlay,
   executeAgentLoop,
+  automateWhatsAppSendMedia,
+  automateWhatsAppVoiceNote,
+  automateWhatsAppProfile,
   whatsAppAudioCall,
   whatsAppVideoCall,
   onWhatsAppMessageReceived,
   onWhatsAppReplySent,
-  automateWhatsAppSendMedia,
-  automateWhatsAppVoiceNote,
-  automateWhatsAppProfile,
   onWhatsAppMediaReceived,
   shareFileToWhatsApp,
   sendWhatsAppVoiceNote,
@@ -110,6 +136,10 @@ import {
   toggleSpeakerphone,
   endCall,
   getCallState,
+  getCurrentLocation as getNativeLocation,
+  requestLocationPermission as requestNativeLocationPermission,
+  openLocationSettings as openNativeLocationSettings,
+  openMap as openNativeMap,
 } from "./services/nativeBridge";
 import {
   armHotFollowUpWindow,
@@ -118,6 +148,8 @@ import {
   handleFollowUpCommand,
   isHotFollowUpWindowActive,
 } from "./services/universalContextRouter";
+import { calculatePcmAmplitude } from "./utils/pcmUtils";
+import { ScreenControlPanel } from "./components/ScreenControlPanel";
 
 type CharacterVisualState =
   | "idle"
@@ -130,6 +162,14 @@ interface ChatMessage {
   sender: "user" | "maya";
   text: string;
 }
+
+/**
+ * How long a typed turn waits for a cold Live socket before falling back to the
+ * HTTP pipeline. A handshake is cheaper than the HTTP path's chat + TTS
+ * round-trips, but it must not stall the reply: past this budget the socket
+ * finishes connecting in the background and the next turn uses it.
+ */
+const LIVE_WARMUP_BUDGET_MS = 1200;
 
 /** Action types that run through the native WhatsApp / multi-step pipeline. */
 const WHATSAPP_ACTION_TYPES: AssistantIntentType[] = [
@@ -211,6 +251,52 @@ declare global {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Audio Waveform                                                    */
+/* ------------------------------------------------------------------ */
+
+const WAVEFORM_BAR_COUNT = 24;
+const WAVEFORM_BAR_WIDTH = 4;
+const WAVEFORM_BAR_GAP = 2;
+const WAVEFORM_MIN_HEIGHT = 6;
+const WAVEFORM_MAX_HEIGHT = 40;
+
+function AudioWaveform({ level }: { level: number }) {
+  const barsRef = useRef<Array<HTMLDivElement>>(null);
+  const [bars, setBars] = useState<Array<number>>(
+    Array(WAVEFORM_BAR_COUNT).fill(WAVEFORM_MIN_HEIGHT)
+  );
+
+  useEffect(() => {
+    if (!barsRef.current) return;
+    const elements = barsRef.current;
+    const now = Date.now();
+    const next = bars.map((h, i) => {
+      // Base height driven by mic level, with per-bar offset for visual variety
+      const offset = (i * 137) % 100;
+      const pulse = Math.sin((now / 150) + offset) * 0.5 + 0.5;
+      const target = WAVEFORM_MIN_HEIGHT + level * WAVEFORM_MAX_HEIGHT * pulse;
+      return Math.min(WAVEFORM_MAX_HEIGHT, Math.max(WAVEFORM_MIN_HEIGHT, target));
+    });
+    setBars(next);
+  }, [level]);
+
+  return (
+    <div
+      className="flex items-end gap-1 h-10 w-48"
+      ref={barsRef}
+    >
+      {bars.map((h, i) => (
+        <div
+          key={i}
+          className="bg-cyan-400 rounded-full transition-all duration-100"
+          style={{ width: WAVEFORM_BAR_WIDTH, height: h }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  App                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -226,6 +312,9 @@ export default function App() {
   const [delayTaskTime, setDelayTaskTime] = useState("");
   const [delayedTasks, setDelayedTasks] = useState<Array<{id: string; text: string; time: string}>>(() => readDelayTasks());
   const [showPermissionSetup, setShowPermissionSetup] = useState(false);
+  const [showKeyboard, setShowKeyboard] = useState(false);
+  const [typedText, setTypedText] = useState("");
+  const [showScreenControl, setShowScreenControl] = useState(false);
 
   useEffect(() => {
     if (isNativeAndroid()) {
@@ -241,8 +330,6 @@ export default function App() {
 
   const [mode, setMode] = useState<PersonalityMode>(readPersonalityMode);
   const [voice, setVoice] = useState<VoiceOption>(readVoiceOption);
-  // Speak helpers stay stable across renders; this ref keeps them on the
-  // current voice without re-registering native listeners.
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
   const [replyLanguage, setReplyLanguageState] =
@@ -257,9 +344,23 @@ export default function App() {
     accessibility: boolean;
     batteryExempt: boolean;
   }>({ overlay: false, accessibility: false, batteryExempt: false });
+  const [appCatalog, setAppCatalog] = useState<AppCatalogEntry[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<"user" | "environment">("user");
+  const [watchMode, setWatchMode] = useState(false);
+  const [location, setLocation] = useState<{
+    latitude: number;
+    longitude: number;
+    accuracy?: number;
+    provider?: string;
+  } | null>(null);
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const closeSettings = useCallback(() => setShowSettings(false), []);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speakNaturalRef = useRef<((text: string, manageAvatar?: boolean) => Promise<boolean>) | null>(null);
 
   const showToast = useCallback((message: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -275,6 +376,99 @@ export default function App() {
     setReplyLanguage(language);
   }, []);
 
+  /** Toggle camera on/off for visual awareness turns. */
+  const toggleCamera = useCallback(async () => {
+    if (cameraActive) {
+      cameraCapture.stop();
+      setCameraActive(false);
+      return;
+    }
+    try {
+      const facing = await cameraCapture.start(cameraFacing);
+      setCameraFacing(facing);
+      setCameraActive(true);
+      showToast("Camera on — Maya can see you");
+    } catch (error) {
+      showToast("Camera nahi chalti. Permission check karo.");
+      console.error("Camera toggle failed:", error);
+    }
+  }, [cameraActive, cameraFacing, showToast]);
+
+  /** Capture a frame and send to Maya for visual understanding. */
+  const handleCameraTurn = useCallback(async (userPrompt?: string) => {
+    if (!cameraActive) return;
+    if (!getGeminiApiKey()) {
+      setShowSettings(true);
+      return;
+    }
+
+    const moodState = getMood();
+    const frame = await cameraCapture.captureFrame();
+    if (!frame) {
+      showToast("Frame capture nahi hua. Dobara try karo.");
+      return;
+    }
+
+    const result = await visionService.analyzeFrame(frame, {
+      mood: moodState.mood,
+      intensity: moodState.intensity,
+      facing: cameraFacing,
+      userPrompt: userPrompt ?? "What am I doing?",
+      recentContext: messagesRef.current
+        .slice(-3)
+        .map((m) => `${m.sender}: ${m.text}`)
+        .join(" | "),
+    });
+
+    if (result.success && result.speakText) {
+      commitMessages((previous) => [
+        ...previous,
+        { id: `cam_${Date.now()}`, sender: "maya", text: result.speakText },
+      ]);
+      await speakNaturalRef.current?.(result.speakText);
+    }
+  }, [cameraActive, cameraFacing, voice, showToast]);
+
+  /** Toggle Maya's continuous watch mode (she keeps seeing what you do). */
+  const toggleWatchMode = useCallback(async () => {
+    if (watchMode) {
+      visionService.stopWatching();
+      setWatchMode(false);
+      showToast("Maya ne dekhna band kar diya");
+      return;
+    }
+    if (!cameraActive) {
+      try {
+        const facing = await cameraCapture.start(cameraFacing);
+        setCameraFacing(facing);
+        setCameraActive(true);
+        showToast("Camera on — Maya aapko dekh rahi hai");
+      } catch (error) {
+        showToast("Camera nahi chalti. Permission check karo.");
+        console.error("Camera start failed:", error);
+        return;
+      }
+    }
+    const moodState = getMood();
+    visionService.startWatching(
+      (text) => {
+        commitMessages((previous) => [
+          ...previous,
+          { id: `watch_${Date.now()}`, sender: "maya", text },
+        ]);
+        void speakNaturalRef.current?.(text);
+      },
+      {
+        mood: moodState.mood,
+        intensity: moodState.intensity,
+        facing: cameraFacing,
+        intervalMs: 8000,
+      }
+    );
+    setWatchMode(true);
+    showToast("Maya aapko dekh rahi hai — aankh khuli hai");
+  }, [watchMode, cameraActive, cameraFacing, voice, showToast]);
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const messagesRef = useRef<ChatMessage[]>([]);
   const [phase, setPhaseState] = useState<CharacterVisualState>("idle");
@@ -282,7 +476,14 @@ export default function App() {
   // True from the first audible TTS packet until the reply finishes.
   const [isSpeaking, setIsSpeaking] = useState(false);
   // One mood signal for the stage glow, the reply prompt and the TTS delivery.
-  const mood = useSyncExternalStore(subscribeMood, getMood);
+  const moodState = useSyncExternalStore(subscribeMood, getMood);
+  const mood = moodState.mood;
+
+  // Mic audio level for waveform visualization
+  const [micLevel, setMicLevel] = useState(0);
+
+  // Real TTS audio amplitude (0..1) for avatar lip-sync
+  const [mouthAmplitude, setMouthAmplitude] = useState(0);
 
   // Delay Task: persist across reloads and fire when their time passes.
   useEffect(() => {
@@ -311,9 +512,6 @@ export default function App() {
       const at = nextOccurrence(task.time);
       if (at === null) return null;
       return window.setTimeout(() => {
-        // shortcut: fires as toast + removal only; speaking mid-turn would
-        // collide with live TTS, so upgrade to a queued speak() here if tasks
-        // ever need to talk back.
         setDelayedTasks((prev) => prev.filter((x) => x.id !== task.id));
         showToast(`Delay task due: ${task.text}`);
       }, at - Date.now());
@@ -337,6 +535,7 @@ export default function App() {
   // One automatic recovery attempt after the Live socket drops mid-conversation.
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef(0);
+  const micChunkSentRef = useRef(false);
 
   // Continuous-conversation state for the 8-second follow-up window.
   const hotModeRef = useRef(false);
@@ -380,17 +579,30 @@ export default function App() {
   }, [overlayEnabled]);
 
   // Build the audio context during idle load (cheap, just creates a
-  // suspended AudioContext). The Live socket is opened lazily on first
-  // interaction so opening the app stays fast — no WebSocket handshake
-  // on page load.
+  // suspended AudioContext). The Live socket is warmed in the background once a
+  // key exists: a handshake does not block paint, and having it open before the
+  // first turn is what keeps that turn on the one-round-trip fast path.
   useEffect(() => {
     geminiPlayer.prepareContext();
+    if (!getGeminiApiKey()) return;
+    const timer = setTimeout(() => {
+      void liveConversation.prepare(voiceNameFor(readVoiceOption()));
+    }, 400);
+    return () => clearTimeout(timer);
   }, []);
 
   // Check native permissions on mount.
   useEffect(() => {
     if (!isNativeAndroid()) return;
     checkNativePermissions().then(setNativePermissions);
+    getInstalledApps().then((apps) => {
+      setAppCatalog(apps.map((a) => makeEntry(a.label, a.packageName)));
+      setCatalogLoaded(true);
+      console.log("[AppResolver] Catalog loaded with " + apps.length + " apps");
+    }).catch((error) => {
+      console.error("[AppResolver] Failed to load catalog:", error);
+      setCatalogLoaded(true);
+    });
   }, []);
 
   /** Stops speech and invalidates any reply that is still in flight. */
@@ -440,6 +652,7 @@ export default function App() {
       let spoke = false;
       try {
         for await (const pcm of streamMayaAudio(clean, undefined, voiceNameFor(voiceRef.current))) {
+          setMouthAmplitude(calculatePcmAmplitude(pcm));
           geminiPlayer.playChunk(pcm, () => {
             spoke = true;
             if (manageAvatar) {
@@ -453,9 +666,7 @@ export default function App() {
       }
 
       if (spoke) await geminiPlayer.waitForDrain();
-      // A new turn or a tap on the mic may own the stage by now; only release
-      // the avatar if this reply is still the one speaking.
-      if (manageAvatar && phaseRef.current === "speaking") {
+      if (manageAvatar) {
         setIsSpeaking(false);
         setPhase("idle");
       }
@@ -463,6 +674,7 @@ export default function App() {
     },
     [setPhase]
   );
+  speakNaturalRef.current = speakNatural;
 
   /**
    * Runs the WhatsApp / multi-step native actions and speaks their result.
@@ -574,6 +786,117 @@ export default function App() {
     [speakNatural]
   );
 
+  // =========================================================================
+  // GPS / Location
+  // =========================================================================
+
+  /** Get current GPS location (last known). */
+  const getCurrentLocation = useCallback(async () => {
+    if (!isNativeAndroid()) {
+      setLocationError("Location not supported on web");
+      return;
+    }
+    setLocationLoading(true);
+    setLocationError(null);
+    try {
+      const result = await getNativeLocation();
+      if (result.success && result.latitude != null && result.longitude != null) {
+        setLocation({
+          latitude: result.latitude,
+          longitude: result.longitude,
+          accuracy: result.accuracy,
+          provider: result.provider,
+        });
+        setLocationError(null);
+        showToast("Location mil gaya");
+      } else {
+        setLocationError(result.error || "Location nahi mila");
+        showToast(result.error || "Location nahi mila");
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setLocationError(msg);
+      showToast("Location error: " + msg);
+    } finally {
+      setLocationLoading(false);
+    }
+  }, [showToast]);
+
+  /** Request location permission from the user. */
+  const requestLocationPermission = useCallback(async () => {
+    if (!isNativeAndroid()) {
+      setLocationError("Location permission not supported on web");
+      return;
+    }
+    setLocationLoading(true);
+    setLocationError(null);
+    try {
+      const result = await requestNativeLocationPermission();
+      if (result.granted) {
+        showToast("Location permission mil gaya");
+        await getCurrentLocation();
+      } else if (result.requested) {
+        showToast("Location permission mangi gayi — allow karein");
+      } else {
+        showToast("Location permission pehle se hai");
+        await getCurrentLocation();
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setLocationError(msg);
+      showToast("Permission error: " + msg);
+    } finally {
+      setLocationLoading(false);
+    }
+  }, [getCurrentLocation, showToast]);
+
+  /** Open Android location settings so user can enable GPS. */
+  const openLocationSettings = useCallback(async () => {
+    if (!isNativeAndroid()) {
+      setLocationError("Location settings not supported on web");
+      return;
+    }
+    try {
+      const result = await openNativeLocationSettings();
+      if (result.opened) {
+        showToast("Location settings khul gaye — GPS on karein");
+      } else {
+        showToast("Location settings nahi khul sakte");
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setLocationError(msg);
+      showToast("Settings error: " + msg);
+    }
+  }, [showToast]);
+
+  /** Open Google Maps at the given coordinates. */
+  const openMap = useCallback(
+    async (latitude: number, longitude: number, label?: string) => {
+      if (!isNativeAndroid()) {
+        setLocationError("Map not supported on web");
+        return;
+      }
+      try {
+        const result = await openNativeMap({ latitude, longitude, label: label || "Location" });
+        if (result.success) {
+          showToast("Map khul gaya");
+        } else {
+          setLocationError(result.message || "Map nahi khul saka");
+          showToast(result.message || "Map nahi khul saka");
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        setLocationError(msg);
+        showToast("Map error: " + msg);
+      }
+    },
+    [showToast]
+  );
+
+  // =========================================================================
+  // Run Turn
+  // =========================================================================
   const runTurn = useCallback(
     async (raw: string, modelText?: string) => {
       const text = raw.trim();
@@ -608,14 +931,53 @@ export default function App() {
       ]);
       setPhase("processing");
 
+      if (isLocalUncensoredMode()) {
+        try {
+          const { legacyChatWithFailover } = await import("./services/legacyChatService");
+          const reply = await legacyChatWithFailover({ prompt, history });
+          if (turn !== turnRef.current) return;
+          commitMessages((previous) =>
+            previous.map((message) =>
+              message.id === mayaId
+                ? { ...message, text: reply.trim() }
+                : message
+            )
+          );
+          if (pendingMayaIdRef.current === mayaId) {
+            pendingMayaIdRef.current = null;
+          }
+          await speakNaturalRef.current?.(reply);
+          if (turn !== turnRef.current) return;
+          setIsSpeaking(false);
+          setPhase("idle");
+          if (hotModeRef.current) {
+            armHotFollowUpWindow();
+            scheduleHotListen();
+          }
+          return;
+        } catch (localErr) {
+          console.warn("[App] Local LLM turn error, falling back to cloud/live path:", localErr);
+        }
+      }
+
       const ttsVoice = voiceNameFor(voice);
-      // Keep the socket warm for this turn or the next one; a dropped socket is
-      // reopened in the background without blocking the reply.
-      void liveConversation.prepare(ttsVoice);
+      // Keep the socket warm. `prepare()` dedupes concurrent connects, so this
+      // is free when the socket is already open or already connecting.
+      const warming = liveConversation.prepare(ttsVoice);
 
       // Live fast path: one warm socket turns the text into speech directly, so
-      // the turn costs no chat request and no TTS request. Any failure falls
-      // through to the HTTP pipeline below.
+      // the turn costs no chat request and no TTS request. A cold socket costs
+      // one handshake — cheaper than the HTTP path's two round-trips — so wait a
+      // short budget for it instead of falling back the moment it is not open.
+      if (liveCanHandle(text) && !liveConversation.ready) {
+        await Promise.race([
+          warming,
+          new Promise<void>((resolve) =>
+            setTimeout(resolve, LIVE_WARMUP_BUDGET_MS)
+          ),
+        ]);
+      }
+
       if (liveConversation.ready && liveCanHandle(text)) {
         let transcript = "";
         const spoke = await liveConversation.respond(prompt, {
@@ -696,7 +1058,7 @@ export default function App() {
       let actionArmed = false;
       // Hand the screen to the dialer / Maps / WhatsApp only after the user has
       // actually heard Maya start, so a slow TTS never cuts her off mid-sentence.
-      const armAction = () => {
+      const armAction = async () => {
         if (actionArmed || !pendingAction) return;
         actionArmed = true;
         const actions = Array.isArray(pendingAction) ? pendingAction : [pendingAction];
@@ -713,12 +1075,50 @@ export default function App() {
             (a) => !WHATSAPP_ACTION_TYPES.includes(a.type)
           );
 
+          // ── App name resolution for LAUNCH_APP / CLOSE_NAMED_APP ──
+          // Resolve against device catalog BEFORE dispatching. Never guess.
+          const resolvedActions: AssistantAction[] = [];
+          const clarificationMessages: string[] = [];
+
+          for (const a of otherActions) {
+            if ((a.type === "LAUNCH_APP" || a.type === "CLOSE_NAMED_APP") && a.target && isNativeAndroid()) {
+              const resolution = resolveAppName(a.target, appCatalog);
+              if (resolution.action === "AMBIGUOUS") {
+                const options = resolution.matches.map((m) => m.label).join(", ");
+                clarificationMessages.push(
+                  `"${a.target}" mein se kaunsa matlab hai? ${options} mein se koi ek kehte hain.`
+                );
+                console.log("[AppResolver] AMBIGUOUS: '" + a.target + "' matches: " + options);
+                continue; // Skip — ask user instead of guessing
+              }
+              if (resolution.action === "NOT_FOUND" || resolution.action === "NOT_INSTALLED") {
+                clarificationMessages.push(resolution.message);
+                console.log("[AppResolver] NOT_FOUND: '" + a.target + "' — " + resolution.message);
+                continue; // Skip — app not installed
+              }
+              if (resolution.entry) {
+                console.log("[AppResolver] RESOLVED: '" + a.target + "' -> '" + resolution.entry.label + "' (" + resolution.entry.packageName + ")");
+                resolvedActions.push({
+                  ...a,
+                  target: resolution.entry.packageName,
+                });
+                continue;
+              }
+            }
+            resolvedActions.push(a);
+          }
+
+          // Speak clarification messages first (ambiguous / not found)
+          for (const msg of clarificationMessages) {
+            await speakNatural(msg);
+          }
+
           for (const a of whatsappActions) {
             void handleWhatsAppAction(a.type, a.payload, a.target);
           }
 
-          if (otherActions.length > 0) {
-            await executeActionQueue(otherActions);
+          if (resolvedActions.length > 0) {
+            await executeActionQueue(resolvedActions);
           }
         }, 1200);
       };
@@ -739,6 +1139,7 @@ export default function App() {
             // next sentence starts exactly where this one ends.
             for await (const pcm of streamMayaAudio(sentence, undefined, ttsVoice)) {
               if (turn !== turnRef.current) return spoke;
+              setMouthAmplitude(calculatePcmAmplitude(pcm));
               geminiPlayer.playChunk(pcm, () => {
                 // First audible packet: switch the avatar to its talking loop.
                 setPhase("speaking");
@@ -874,15 +1275,25 @@ export default function App() {
         console.error("Maya turn failed:", error);
         setIsSpeaking(false);
         setPhase("idle");
-        if (error instanceof QuotaExhaustedError) {
-          setNotice("Gemini quota khatam. Settings me apni API key update karein.");
+        const message =
+          error instanceof QuotaExhaustedError
+            ? "Gemini quota khatam. Settings me apni API key update karein."
+            : describeChatError(error);
+        // Fill the empty Maya bubble, otherwise a failed turn looks like a hang.
+        const mayaId = pendingMayaIdRef.current;
+        if (mayaId) {
+          commitMessages((previous) =>
+            previous.map((m) => (m.id === mayaId ? { ...m, text: message } : m))
+          );
+          pendingMayaIdRef.current = null;
+        }
+        setNotice(message);
+        if (error instanceof QuotaExhaustedError || isGeminiAuthError(error)) {
           setShowSettings(true);
-        } else {
-          setNotice("Maya se connect nahi ho paya. Connection check karke try karein.");
         }
       });
     },
-    [runTurn, setPhase]
+    [commitMessages, runTurn, setPhase]
   );
 
   /**
@@ -894,10 +1305,72 @@ export default function App() {
       hotRetryRef.current = 0;
       armHotFollowUpWindow();
 
+      // ── Log the recognized transcript (for debugging wrong-app issues) ──
+      console.log("[VoicePipeline] TRANSCRIPT: '" + transcript + "'");
+
       // Persist any personal fact after the turn, off the speech path.
       setTimeout(() => detectAndSaveMemories(transcript), 0);
       // What was said carries mood the mic cannot hear.
       recordUserText(transcript);
+
+      // ── Direct close/return command handling (no AI round-trip) ──
+      const lower = transcript.toLowerCase();
+      const closeKeywords = ["band karo", "band kar", "close", "exit", "quit", "stop"];
+      const returnKeywords = ["wapas aao", "wapas aayein", "apas aao", "return to maya", "maya par wapas", "maya pe wapas"];
+      const homeKeywords = ["home screen", "home par", "home screen kholo", "ghar par"];
+
+      const isCloseCommand = closeKeywords.some((kw) => lower.includes(kw));
+      const isReturnCommand = returnKeywords.some((kw) => lower.includes(kw));
+      const isHomeCommand = homeKeywords.some((kw) => lower.includes(kw));
+
+      if (isCloseCommand || isReturnCommand || isHomeCommand) {
+        // Extract app name if mentioned (e.g., "YouTube band karo", "WhatsApp close karo")
+        const appNameMatch = transcript.match(/(?:youtube|whatsapp|chrome|instagram|settings|phone|dialer|maps|gmail|facebook|telegram|spotify|netflix|truecaller|phonepe|paytm|amazon|flipkart|snapchat|twitter|\u092f\u094b\u091f\u094d\u092f\u093e|\u0935\u094d\u092f\u093e\u0938\u094d\u091f\u093e|\u0915\u094d\u0930\u0947\u092e\u0928|\u092b\u094b\u0938\u094d\u091f\u093e|\u0938\u0902\u0926\u0930\u094d\u0925|\u092b\u0930\u094d\u0925\u093e|\u092e\u093e\u0928)/i);
+        const appName = appNameMatch ? appNameMatch[0] : "";
+
+        if (isReturnCommand || (isCloseCommand && !appName && lower.includes("maya"))) {
+          // "Return to Maya" or "Maya band karo" (close Maya itself - refuse)
+          if (lower.includes("maya") && (isReturnCommand || lower.includes("band"))) {
+            await speakNatural("Maya pehle se khuli hai. Koi aur app band karni hai toh bataiye.");
+            armHotFollowUpWindow();
+            scheduleHotListen(200);
+            return;
+          }
+          if (isReturnCommand) {
+            const ok = await returnToMaya();
+            await speakNatural(ok ? "Maya wapas aa gayi hai." : "Maya wapas nahi aa saki. Kripaya dobara koshish karein.");
+            armHotFollowUpWindow();
+            scheduleHotListen(200);
+            return;
+          }
+        }
+
+        if (isHomeCommand) {
+          const ok = await goHome();
+          await speakNatural(ok ? "Home screen par gaye hain." : "Home screen nahi ja sake.");
+          armHotFollowUpWindow();
+          scheduleHotListen(200);
+          return;
+        }
+
+        if (isCloseCommand && appName) {
+          // "YouTube band karo" - close named app
+          const ok = await closeApp(appName);
+          await speakNatural(ok ? appName + " se bahar aaye hain." : appName + " band nahi hua.");
+          armHotFollowUpWindow();
+          scheduleHotListen(200);
+          return;
+        }
+
+        if (isCloseCommand && !appName) {
+          // "Current app band karo" - close current foreground app
+          const ok = await closeCurrentApp();
+          await speakNatural(ok ? "Current app se bahar aaye hain." : "Current app band nahi hua.");
+          armHotFollowUpWindow();
+          scheduleHotListen(200);
+          return;
+        }
+      }
 
       // Skill first: Maya handles simple things herself without an AI turn.
       const skillReply = await runSkill(transcript);
@@ -907,6 +1380,38 @@ export default function App() {
         armHotFollowUpWindow();
         scheduleHotListen(200);
         return;
+      }
+
+      // Local deterministic intent classification (<15ms)
+      try {
+        const catalog = await loadAppCatalog();
+        const classified = classifyLocalIntent(transcript, catalog);
+        if (classified.actionCategory !== "UNKNOWN_ACTION" && classified.action) {
+          setPhase("idle");
+          const ok = await executeAndroidAction(classified.action);
+          const replyText = classified.action.speakText || (ok ? "Action executed successfully." : "Action failed.");
+          commitMessages((previous) => [
+            ...previous,
+            { id: nextId(), sender: "maya", text: replyText },
+          ]);
+          showToast(replyText);
+          await speakNatural(replyText);
+          armHotFollowUpWindow();
+          if (hotModeRef.current) scheduleHotListen(200);
+          return;
+        }
+        if (classified.needsClarification && classified.clarificationMessage) {
+          setPhase("idle");
+          commitMessages((previous) => [
+            ...previous,
+            { id: nextId(), sender: "maya", text: classified.clarificationMessage! },
+          ]);
+          showToast(classified.clarificationMessage);
+          await speakNatural(classified.clarificationMessage);
+          return;
+        }
+      } catch (err) {
+        console.error("Local intent classification error:", err);
       }
 
       const followUp = await handleFollowUpCommand(transcript);
@@ -934,13 +1439,15 @@ export default function App() {
         pkg ? `[ACTIVE_APP: ${pkg}] ${transcript}` : undefined
       );
     },
-    [commitMessages, startTurn, scheduleHotListen, setPhase, showToast, speakNatural]
+    [commitMessages, runTurn, setPhase, showToast, speakNatural]
   );
 
   /** Closes the duplex mic and hands the UI back to idle. */
   const stopDuplex = useCallback(() => {
     duplexRef.current = false;
+    micChunkSentRef.current = false;
     micStream.setVoiceActivityHandler(null);
+    micStream.setSilenceHandler(null);
     micStream.setPlaybackState(false);
     micStream.stop();
     liveConversation.stopMic();
@@ -965,6 +1472,9 @@ export default function App() {
     // Claim the mic before the async permission prompt so the hot-listen timer
     // cannot hand the device to Web Speech in between.
     duplexRef.current = true;
+    micChunkSentRef.current = false;
+    // Resume the TTS audio context from this user gesture so reply audio plays.
+    geminiPlayer.initContext();
 
     // Local barge-in: when user speaks while Maya is playing, cut audio instantly
     micStream.setVoiceActivityHandler((rms) => {
@@ -982,13 +1492,39 @@ export default function App() {
       }
     });
 
-    const opened = await micStream.start((pcm) =>
-      liveConversation.sendMicChunk(pcm)
-    );
+    const opened = await micStream.start((pcm) => {
+      liveConversation.sendMicChunk(pcm);
+      micChunkSentRef.current = true;
+    });
     if (!opened) {
       duplexRef.current = false;
+      setPhase("idle");
+      setNotice(
+        "Mic permission nahi mili. Phone settings se microphone permission dein." +
+          (micStream.lastError ? ` (${micStream.lastError})` : "")
+      );
+      if (hotModeRef.current) {
+        hotModeRef.current = false;
+        resumeWakeWordListening();
+      }
       return "capture-failed";
     }
+    setNotice("Mic chalu ho gaya — boliye…");
+
+    // If no audio chunk reaches Gemini within 3 seconds, mic isn't streaming
+    setTimeout(() => {
+      if (duplexRef.current && !micChunkSentRef.current) {
+        setPhase("idle");
+        setNotice("Mic se awaaz nahi ja rahi. Microphone permission check karein.");
+        duplexRef.current = false;
+        micStream.stop();
+        liveConversation.stopMic();
+        if (hotModeRef.current) {
+          hotModeRef.current = false;
+          resumeWakeWordListening();
+        }
+      }
+    }, 3000);
     // The user tapped stop while the permission prompt was open.
     if (!duplexRef.current) {
       micStream.stop();
@@ -1045,6 +1581,10 @@ export default function App() {
         micStream.setPlaybackState(false);
         setPhase(duplexRef.current ? "listening" : "idle");
       },
+      // Client-side silence detection forces turn end when model VAD misses it
+      onSilence: () => {
+        liveConversation.endTurn();
+      },
       onClosed: () => {
         // A dropped socket is not a reason to end the conversation: recover
         // once while the user is still in hands-free mode, then ask for a tap.
@@ -1077,8 +1617,15 @@ export default function App() {
     if (!accepted) {
       duplexRef.current = false;
       micStream.stop();
+      setPhase("idle");
+      setNotice("Voice server ready nahi hai. Dobara mic par tap karein.");
       return "cancelled";
     }
+
+    // Client-side silence detection: after 1.5s quiet, force turn end
+    micStream.setSilenceHandler(() => {
+      liveConversation.endTurn();
+    });
 
     setPhase("listening");
     return "opened";
@@ -1100,21 +1647,79 @@ export default function App() {
 
     // Duplex ONLY: Web Speech API fallback is removed.
     if (liveConversation.ready) {
-      void startDuplex().then((result) => {
-        if (result === "capture-failed") {
+      void startDuplex()
+        .then((result) => {
+          if (result === "capture-failed") {
+            setPhase("idle");
+            setNotice("Microphone start nahi hua. Permission check karke dobara try karein.");
+            if (hotModeRef.current) {
+              hotModeRef.current = false;
+              resumeWakeWordListening();
+            }
+          } else if (result === "cancelled") {
+            setPhase("idle");
+            setNotice("Voice start cancel hua. Dobara mic par tap karein.");
+          }
+        })
+        .catch((err) => {
+          console.error("startDuplex failed:", err);
           setPhase("idle");
-          setNotice("Couldn't start the microphone. Try again.");
+          setNotice("Mic start mein error aaya: " + (err?.message || String(err)));
           if (hotModeRef.current) {
             hotModeRef.current = false;
             resumeWakeWordListening();
           }
-        }
-      });
+        });
     } else {
       // Reconnect if the socket dropped
-      void liveConversation.prepare(voiceNameFor(voiceRef.current)).then(() => {
-        if (liveConversation.ready) startDuplex();
-      });
+      void liveConversation
+        .prepare(voiceNameFor(voiceRef.current))
+        .then(() => {
+          if (liveConversation.ready) {
+            void startDuplex()
+              .then((result) => {
+                if (result === "capture-failed") {
+                  setPhase("idle");
+                  setNotice("Microphone start nahi hua. Permission check karke dobara try karein.");
+                  if (hotModeRef.current) {
+                    hotModeRef.current = false;
+                    resumeWakeWordListening();
+                  }
+                } else if (result === "cancelled") {
+                  setPhase("idle");
+                  setNotice("Voice start cancel hua. Dobara mic par tap karein.");
+                }
+              })
+              .catch((err) => {
+                console.error("startDuplex failed:", err);
+                setPhase("idle");
+                setNotice("Mic start mein error aaya: " + (err?.message || String(err)));
+                if (hotModeRef.current) {
+                  hotModeRef.current = false;
+                  resumeWakeWordListening();
+                }
+              });
+          } else {
+            setPhase("idle");
+            const errMsg = liveConversation.connectError;
+            setNotice(
+              errMsg
+                ? "Voice server connect nahi hua: " + errMsg
+                : "Voice server connect nahi ho pa raha. Internet check karke dobara try karein."
+            );
+          }
+        })
+        .catch((err) => {
+          console.error("prepare failed:", err);
+          setPhase("idle");
+          setNotice(
+            "Socket connect mein error: " + (err?.message || String(err))
+          );
+          if (hotModeRef.current) {
+            hotModeRef.current = false;
+            resumeWakeWordListening();
+          }
+        });
     }
   }, [cancelTurn, setPhase, startDuplex]);
 
@@ -1137,13 +1742,20 @@ export default function App() {
     unlockAudioPlayback();
     pauseWakeWordListening();
 
-    if (phaseRef.current === "processing" || phaseRef.current === "speaking") {
+    const wasProcessing = phaseRef.current === "processing" || phaseRef.current === "speaking";
+    if (wasProcessing) {
       cancelTurn();
     }
     stopSpokenAudio();
 
+    setNotice("Mic tap hua — connect kar raha hoon…");
+    setPhase("listening");
+    setIsSpeaking(false);
+
     startListening();
   }, [cancelTurn, clearHotFollowUpWindow, resumeWakeWordListening, startListening, stopDuplex]);
+
+  const micActive = duplexRef.current || phase === "listening";
 
   const submitText = async (text: string) => {
     if (!text) return;
@@ -1173,6 +1785,38 @@ export default function App() {
     }
     if (phaseRef.current === "listening" || duplexRef.current) {
       stopDuplex();
+    }
+
+    // Local deterministic intent classification for typed input (open/close apps, etc.)
+    try {
+      const catalog = await loadAppCatalog();
+      const classified = classifyLocalIntent(text, catalog);
+      if (classified.actionCategory !== "UNKNOWN_ACTION" && classified.action) {
+        setPhase("idle");
+        const ok = await executeAndroidAction(classified.action);
+        const replyText = classified.action.speakText || (ok ? "Action executed successfully." : "Action failed.");
+        commitMessages((previous) => [
+          ...previous,
+          { id: nextId(), sender: "maya", text: replyText },
+        ]);
+        showToast(replyText);
+        await speakNatural(replyText);
+        armHotFollowUpWindow();
+        if (hotModeRef.current) scheduleHotListen(200);
+        return;
+      }
+      if (classified.needsClarification && classified.clarificationMessage) {
+        setPhase("idle");
+        commitMessages((previous) => [
+          ...previous,
+          { id: nextId(), sender: "maya", text: classified.clarificationMessage! },
+        ]);
+        showToast(classified.clarificationMessage);
+        await speakNatural(classified.clarificationMessage);
+        return;
+      }
+    } catch (err) {
+      console.error("Local intent classification error:", err);
     }
 
     startTurn(text);
@@ -1226,8 +1870,10 @@ export default function App() {
       stopDuplex();
       micStream.stop();
       liveConversation.stopMic();
+      if (cameraActive) cameraCapture.stop();
+      if (watchMode) visionService.stopWatching();
     };
-  }, [stopDuplex]);
+  }, [stopDuplex, cameraActive, watchMode]);
 
   // Wake word detection — only on native Android.
   useEffect(() => {
@@ -1317,6 +1963,22 @@ export default function App() {
     updateOverlayBubbleState(stateMap[phase]);
   }, [phase]);
 
+  // Mic level polling for waveform visualization
+  useEffect(() => {
+    if (!duplexRef.current && phase !== "listening") {
+      setMicLevel(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      // Estimate level from mic stream activity; 0 when silent
+      setMicLevel((prev) => {
+        const decay = prev * 0.85;
+        return duplexRef.current || phase === "listening" ? Math.max(decay, 0.3) : decay;
+      });
+    }, 100);
+    return () => clearInterval(timer);
+  }, [duplexRef.current, phase]);
+
   const assistantStatus =
     notice ||
     (phase === "listening"
@@ -1347,7 +2009,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Header: Memory left, Settings right */}
+      {/* Header: Memory left */}
       <header className="absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-[max(0.9rem,env(safe-area-inset-top))]">
         <button
           type="button"
@@ -1358,38 +2020,108 @@ export default function App() {
         >
           <Database size={17} className="text-white" />
         </button>
-        <button
-          type="button"
-          onClick={() => setShowSettings(true)}
-          className="relative rounded-full border border-white/10 bg-[#070b16]/60 p-2.5 text-slate-200 backdrop-blur-xl transition-all hover:border-cyan-300/30 hover:bg-white/10 hover:text-white active:scale-95"
-          title="Settings"
-          aria-label="Settings"
-        >
-          <Settings size={17} className="text-white" />
-        </button>
       </header>
 
-      {/* Center stage: the character sits in the middle of the screen. */}
-      <main className="relative z-10 flex min-h-0 w-full flex-1 items-center justify-center px-3 sm:px-6">
+      {/* Full-screen background stage with TalkingAvatar videos */}
+      <main className="absolute inset-0 z-0 flex items-center justify-center">
         <TalkingAvatar
-          isSpeaking={isSpeaking}
+          isSpeaking={isSpeaking || phase === "speaking"}
           isListening={phase === "listening"}
           phase={phase}
           animationEnabled={true}
           mood={mood}
+          mouthAmplitude={mouthAmplitude}
+          currentText={messages.filter((m) => m.sender === "maya").slice(-1)[0]?.text || ""}
         />
       </main>
 
-      {/* Floating mic + text composer. */}
-      <ControlDock
-        onSendMessage={submitText}
-        onMicClick={handleMic}
-        statusText={assistantStatus}
-        isListening={phase === "listening"}
-        isSpeaking={isSpeaking}
-        micActive={duplexRef.current || phase === "listening"}
-        draftTranscript={interimTranscript}
-      />
+      {/* Bottom overlay: 3 buttons (Left: Keyboard, Center: Mic, Right: Settings) */}
+      <div className="fixed inset-x-0 bottom-0 z-30 w-full px-4 pb-[max(0.6rem,env(safe-area-inset-bottom))] pt-1 pointer-events-none">
+        <div className="flex w-full items-center justify-between max-w-[270px] mx-auto pointer-events-auto bg-[#070b16]/70 backdrop-blur-xl border border-white/15 rounded-full px-4 py-1.5 shadow-2xl">
+          {/* Left: Keyboard Button */}
+          <button
+            type="button"
+            onClick={() => setShowKeyboard(true)}
+            aria-label="Open Keyboard"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-all active:scale-95"
+          >
+            <Keyboard size={17} strokeWidth={2} />
+          </button>
+
+          {/* Center: Mic Button */}
+          <button
+            type="button"
+            onClick={handleMic}
+            aria-label={micActive ? "Stop listening" : "Talk to Maya"}
+            aria-pressed={micActive}
+            className={`maya-mic relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white shadow-lg transition-all active:scale-95 ${
+              micActive ? "maya-mic-active bg-cyan-500 animate-pulse" : "bg-gradient-to-tr from-cyan-600 to-blue-500 hover:from-cyan-500 hover:to-blue-400"
+            }`}
+          >
+            {micActive && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 animate-ping rounded-full bg-cyan-300/30"
+              />
+            )}
+            <Mic size={20} strokeWidth={2.4} className="relative z-10" />
+          </button>
+
+          {/* Right: Settings Button */}
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            aria-label="Open Settings"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-all active:scale-95"
+          >
+            <Settings size={17} strokeWidth={2} />
+          </button>
+        </div>
+      </div>
+
+      {/* Keyboard Input Modal */}
+      {showKeyboard && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg bg-[#070b16] border border-white/15 rounded-2xl p-4 shadow-2xl flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-cyan-300">Message MAYA</span>
+              <button
+                type="button"
+                onClick={() => setShowKeyboard(false)}
+                className="text-slate-400 hover:text-white text-lg font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!typedText.trim()) return;
+                submitText(typedText.trim());
+                setTypedText("");
+                setShowKeyboard(false);
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={typedText}
+                onChange={(e) => setTypedText(e.target.value)}
+                placeholder="Type your message to Maya..."
+                autoFocus
+                className="flex-1 bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+              />
+              <button
+                type="submit"
+                disabled={!typedText.trim()}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-500 text-white hover:bg-cyan-400 disabled:opacity-50 transition-all"
+              >
+                <Send size={18} />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {showSettings && (
         <SettingsModal
@@ -1427,6 +2159,20 @@ export default function App() {
             onTimeChange: setDelayTaskTime,
             onAdd: addDelayTask,
             onRemove: removeDelayTask,
+          }}
+        />
+      )}
+
+      {/* Screen Control Panel */}
+      {showScreenControl && (
+        <ScreenControlPanel
+          onClose={() => setShowScreenControl(false)}
+          onActionComplete={(action, success) => {
+            if (success) {
+              showToast(`Screen control: ${action} complete`);
+            } else {
+              showToast(`Screen control: ${action} failed`);
+            }
           }}
         />
       )}

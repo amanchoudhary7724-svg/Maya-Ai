@@ -154,6 +154,14 @@ export const STAGE_CSS = `
    middle so the character stays untouched), the floor pool hue, and how fast
    the speaking glow pulses. Driven by .maya-mood-* on the app root. */
 .maya-mood-excited::after,
+.maya-mood-flirty::after,
+.maya-mood-caring::after,
+.maya-mood-emotional::after,
+.maya-mood-happy::after,
+.maya-mood-sad::after,
+.maya-mood-angry::after,
+.maya-mood-playful::after,
+.maya-mood-confused::after,
 .maya-mood-stressed::after,
 .maya-mood-tired::after,
 .maya-mood-calm::after {
@@ -166,6 +174,30 @@ export const STAGE_CSS = `
 .maya-mood-excited::after {
   background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(251, 191, 36, 0.16) 100%);
 }
+.maya-mood-flirty::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(236, 72, 153, 0.18) 100%);
+}
+.maya-mood-caring::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(244, 114, 182, 0.16) 100%);
+}
+.maya-mood-emotional::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(168, 85, 247, 0.16) 100%);
+}
+.maya-mood-happy::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(16, 185, 129, 0.16) 100%);
+}
+.maya-mood-sad::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(139, 92, 246, 0.16) 100%);
+}
+.maya-mood-angry::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(239, 68, 68, 0.18) 100%);
+}
+.maya-mood-playful::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(236, 72, 153, 0.16) 100%);
+}
+.maya-mood-confused::after {
+  background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(245, 158, 11, 0.16) 100%);
+}
 .maya-mood-stressed::after {
   background: radial-gradient(90% 75% at 50% 40%, transparent 42%, rgba(244, 63, 94, 0.16) 100%);
 }
@@ -177,11 +209,27 @@ export const STAGE_CSS = `
 }
 
 .maya-mood-excited .maya-floor-pool { background-color: rgba(251, 191, 36, 0.18); }
+.maya-mood-flirty .maya-floor-pool { background-color: rgba(236, 72, 153, 0.16); }
+.maya-mood-caring .maya-floor-pool { background-color: rgba(244, 114, 182, 0.14); }
+.maya-mood-emotional .maya-floor-pool { background-color: rgba(168, 85, 247, 0.14); }
+.maya-mood-happy .maya-floor-pool { background-color: rgba(16, 185, 129, 0.16); }
+.maya-mood-sad .maya-floor-pool { background-color: rgba(139, 92, 246, 0.14); }
+.maya-mood-angry .maya-floor-pool { background-color: rgba(239, 68, 68, 0.18); }
+.maya-mood-playful .maya-floor-pool { background-color: rgba(236, 72, 153, 0.14); }
+.maya-mood-confused .maya-floor-pool { background-color: rgba(245, 158, 11, 0.14); }
 .maya-mood-stressed .maya-floor-pool { background-color: rgba(244, 63, 94, 0.16); }
 .maya-mood-tired .maya-floor-pool { background-color: rgba(99, 102, 241, 0.18); }
 .maya-mood-calm .maya-floor-pool { background-color: rgba(52, 211, 153, 0.14); }
 
 .maya-mood-excited .maya-speaking-glow { animation-duration: 1.1s; }
+.maya-mood-flirty .maya-speaking-glow { animation-duration: 1.3s; }
+.maya-mood-caring .maya-speaking-glow { animation-duration: 3.0s; }
+.maya-mood-emotional .maya-speaking-glow { animation-duration: 3.4s; }
+.maya-mood-happy .maya-speaking-glow { animation-duration: 1.4s; }
+.maya-mood-sad .maya-speaking-glow { animation-duration: 3.2s; }
+.maya-mood-angry .maya-speaking-glow { animation-duration: 1.0s; }
+.maya-mood-playful .maya-speaking-glow { animation-duration: 1.2s; }
+.maya-mood-confused .maya-speaking-glow { animation-duration: 2.8s; }
 .maya-mood-stressed .maya-speaking-glow { animation-duration: 1.3s; }
 .maya-mood-tired .maya-speaking-glow { animation-duration: 3.4s; }
 .maya-mood-calm .maya-speaking-glow { animation-duration: 2.6s; }

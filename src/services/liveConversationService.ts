@@ -23,20 +23,23 @@ import {
   type Session,
 } from "@google/genai";
 import { audioStreamPlayer } from "./audioService";
+import { DEFAULT_GEMINI_MODEL } from "./aiProviderService";
 import { arrayBufferToBase64, decodePcmAudio } from "../utils/audioUtils";
 import { getSystemPrompt, getCurrentMode } from "./relationshipService";
 import { getGeminiApiKey } from "./geminiService";
 import { getMoodCue } from "./moodService";
+import { voiceTelemetry } from "./voiceTelemetry";
 import {
   executeAndroidAction,
   type AssistantAction,
   type AssistantIntentType,
 } from "./androidBridge";
 import { runAgentLoop } from "./agentLoopService";
+import { executeAdvancedMutationCall } from "./geminiService";
 
 /** Conversational speed settings for voice turns. */
 export const FAST_VOICE_CONFIG = {
-  model: "gemini-3.8-flash",
+  model: DEFAULT_GEMINI_MODEL,
   generationConfig: {
     temperature: 0.7,
     maxOutputTokens: 100, // Keep turns concise, expressive and punchy for live voice
@@ -55,12 +58,18 @@ export const FAST_VOICE_CONFIG = {
  * cannot open a Live socket, so the socket uses the Live equivalents.
  */
 const LIVE_MODELS = [
-  "gemini-2.5-flash-native-audio-latest",
-  "gemini-2.5-flash-native-audio-preview-09-2025",
+  "gemini-3.8-live",
+  "models/gemini-3.8-live",
+  "gemini-3.1-flash-live-preview",
+  "models/gemini-3.1-flash-live-preview",
 ];
 
-/** No audio this long after a turn starts means the socket is unusable now. */
-const FIRST_AUDIO_TIMEOUT_MS = 1500;
+/**
+ * No audio this long after a turn starts means the socket is unusable now.
+ * Generous on purpose: giving up costs a chat request *and* a TTS request, so
+ * abandoning a socket that is merely slow is always the slower option.
+ */
+const FIRST_AUDIO_TIMEOUT_MS = 4000;
 /** Hard stop if the server never sends `turnComplete` after speaking. */
 const TURN_TIMEOUT_MS = 15000;
 /** Back off after every model rejects the socket, instead of retrying per turn. */
@@ -96,6 +105,8 @@ export interface LiveMicHandlers {
   onDone?: (text: string) => void;
   /** The socket died or closed; capture should stop. */
   onClosed?: () => void;
+  /** Client-side silence detected; force turn end. */
+  onSilence?: () => void;
 }
 
 interface PendingTurn {
@@ -165,6 +176,86 @@ const DEVICE_TASK_TOOL = {
   },
 };
 
+/**
+ * Advanced self-modification tool for the Live socket: lets Maya modify her
+ * own code, create skills, rollback, and self-heal during voice turns.
+ */
+const ADVANCED_SELF_MODIFY_TOOL = {
+  name: "advanced_self_modify",
+  description:
+    "Modify Maya's own source code, create new skills, apply/remove skills, rollback changes, or self-heal failing code. Use this when the user asks Maya to change her own code, add a new capability/skill, fix a bug, or upgrade herself.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      mutationType: {
+        type: Type.STRING,
+        enum: [
+          "CODE_MODIFY",
+          "CREATE_SKILL",
+          "APPLY_SKILL",
+          "REMOVE_SKILL",
+          "ROLLBACK",
+          "SELF_HEAL",
+          "THEME",
+          "PERSONALITY",
+          "PROMPT",
+          "ADD_MACRO",
+          "RESET",
+        ],
+        description: "Type of advanced mutation to perform",
+      },
+      parameters: {
+        type: Type.OBJECT,
+        description: "Key-value pairs corresponding to the mutation",
+        properties: {
+          filePath: { type: Type.STRING, description: "Source file path to modify" },
+          newContent: { type: Type.STRING, description: "New full file content for CODE_MODIFY" },
+          description: { type: Type.STRING, description: "Human-readable description of the change" },
+          id: { type: Type.STRING, description: "Skill ID" },
+          name: { type: Type.STRING, description: "Skill name" },
+          matchPattern: { type: Type.STRING, description: "Regex pattern string the skill matches" },
+          code: { type: Type.STRING, description: "Full skill source code (TypeScript)" },
+          source: { type: Type.STRING, enum: ["maya", "user"], description: "Who created the skill" },
+          skillId: { type: Type.STRING, description: "ID of the skill to apply/remove" },
+          active: { type: Type.BOOLEAN, description: "Whether to activate or deactivate the skill" },
+          changeId: { type: Type.STRING, description: "ID of the change to rollback" },
+          targetVersion: { type: Type.NUMBER, description: "Version number to rollback to" },
+          failingAction: { type: Type.STRING, description: "The action that failed (for SELF_HEAL)" },
+          errorMsg: { type: Type.STRING, description: "The error message (for SELF_HEAL)" },
+          currentContent: { type: Type.STRING, description: "Current file content (for SELF_HEAL)" },
+          accentColor: { type: Type.STRING, description: "CSS color for theme accent" },
+          bgDark: { type: Type.STRING, description: "CSS color for dark background" },
+          glowIntensity: { type: Type.NUMBER, description: "Glow intensity 0-1" },
+          humor: { type: Type.NUMBER, description: "Humor level 0-1" },
+          slangLevel: { type: Type.NUMBER, description: "Slang level 0-1" },
+          warmth: { type: Type.NUMBER, description: "Warmth level 0-1" },
+          replyLength: { type: Type.STRING, enum: ["short", "detailed"] },
+          patch: { type: Type.STRING, description: "System prompt patch to append/replace" },
+          triggerPhrase: { type: Type.STRING, description: "Voice trigger for custom macro" },
+          steps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                action: { type: Type.STRING },
+                target: { type: Type.STRING },
+                payload: { type: Type.OBJECT },
+              },
+              required: ["action"],
+            },
+            description: "Array of action steps for the macro",
+          },
+        },
+      },
+      confirmationVoice: {
+        type: Type.STRING,
+        description: "Natural Hinglish confirmation of what was changed",
+      },
+    },
+    required: ["mutationType", "parameters", "confirmationVoice"],
+  },
+};
+
 export class LiveConversation {
   public session: Session | null = null;
   private connecting: Promise<boolean> | null = null;
@@ -176,10 +267,16 @@ export class LiveConversation {
   private micInput = "";
   private micTurn: MicTurn | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private lastConnectError: string | null = null;
 
   /** True when a warm socket can take a turn right now. */
   get ready(): boolean {
     return this.session !== null;
+  }
+
+  /** Last error from socket connection attempt, surfaced to the UI. */
+  get connectError(): string | null {
+    return this.lastConnectError;
   }
 
   /** Starts the 10-second lightweight heartbeat to keep the WebSocket alive on mobile networks. */
@@ -312,9 +409,24 @@ export class LiveConversation {
     this.micTurn = null;
   }
 
+  /** Ends current turn (sends audioStreamEnd) but keeps mic open for next turn. */
+  endTurn(): void {
+    if (this.micHandlers && this.session) {
+      try {
+        this.session.sendRealtimeInput({ audioStreamEnd: true });
+      } catch {
+        // Socket already gone.
+      }
+    }
+    // Keep micHandlers for next turn; reset turn state
+    this.micInput = "";
+    this.micTurn = null;
+  }
+
   /** Barge-in: drops queued audio and abandons the pending turn. */
   interrupt(): void {
     audioStreamPlayer.stop();
+    voiceTelemetry.logBargeInStop("local_speech", audioStreamPlayer.isPlaying ? 1 : 0);
     this.finish(false);
   }
 
@@ -345,9 +457,8 @@ export class LiveConversation {
             // Voice turns must be short: 1-2 sentences max. 4096 lets the
             // model ramble, blowing the first-audio budget on every turn.
             maxOutputTokens: 500,
-            // Thinking streamed ~5s of reasoning text before the first audio
-            // sample, blowing the 1.5s first-audio budget on every turn.
-            thinkingConfig: { thinkingBudget: 0 },
+            // No thinkingConfig: the Live models reject it and close the socket
+            // (1007 "Thinking budget is not supported for this model").
             systemInstruction: {
               parts: [
                 {
@@ -364,7 +475,7 @@ export class LiveConversation {
                 prebuiltVoiceConfig: { voiceName: this.voiceName },
               },
             },
-            tools: [{ functionDeclarations: [PHONE_ACTION_TOOL, DEVICE_TASK_TOOL] }],
+            tools: [{ functionDeclarations: [PHONE_ACTION_TOOL, DEVICE_TASK_TOOL, ADVANCED_SELF_MODIFY_TOOL] }],
           },
           callbacks: {
             onmessage: (message) => this.receive(message),
@@ -392,6 +503,7 @@ export class LiveConversation {
         this.startHeartbeat();
         return true;
       } catch (error) {
+        this.lastConnectError = error?.message || String(error);
         console.warn(`Live socket rejected (${model}):`, error);
       }
     }
@@ -417,6 +529,7 @@ export class LiveConversation {
 
     if (content.interrupted) {
       audioStreamPlayer.stop();
+      voiceTelemetry.logBargeInStop("server_interrupted", audioStreamPlayer.isPlaying ? 1 : 0);
       if (turn) turn.transcript = "";
       // The interrupted utterance is over; the next transcription starts fresh.
       this.micInput = "";
@@ -472,6 +585,8 @@ export class LiveConversation {
         this.micInput = "";
         if (text || spoke) mic.onDone?.(text);
       }
+      // User turn completed - mark for latency tracking
+      voiceTelemetry.markTurnEnd();
     }
   }
 
@@ -496,17 +611,11 @@ export class LiveConversation {
   private async runToolCalls(calls: FunctionCall[]): Promise<void> {
     const responses: FunctionResponse[] = [];
     for (const call of calls) {
-      if (call.name === DEVICE_TASK_TOOL.name) {
+      if (call.name === ADVANCED_SELF_MODIFY_TOOL.name) {
         const args = call.args ?? {};
-        const goal = typeof args.task === "string" && args.task.trim()
-          ? args.task
-          : typeof args.goal === "string"
-          ? args.goal
-          : "";
-        // Multi-step work outlives this turn, so answer only when it finishes.
-        void runAgentLoop(goal).then((ok) =>
+        void executeAdvancedMutationCall({ args }).then((confirmation) =>
           this.sendToolResponses([
-            { id: call.id, name: call.name, response: { result: ok ? "done" : "failed" } },
+            { id: call.id, name: call.name, response: { result: confirmation } },
           ])
         );
         continue;
