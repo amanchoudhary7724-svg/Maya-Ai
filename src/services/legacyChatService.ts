@@ -1,6 +1,7 @@
 import { executeWithFailover, type LegacyChatOptions } from "./aiRouter";
 import {
   executeSelfModifyCall,
+  executeAdvancedMutationCall,
   getGeminiApiKey,
   PHONE_AGENT_TOOLS,
   type ChatHistoryMessage,
@@ -64,6 +65,11 @@ export async function legacyChatWithFailover(options: LegacyChatOptionsExtended)
         const args = JSON.parse(call.function.arguments);
         const confirmation = await executeSelfModifyCall({ args });
         result += `\n${confirmation}`;
+      }
+      if (call.function.name === "advanced_self_modify") {
+        const args = JSON.parse(call.function.arguments);
+        const confirmation = await executeAdvancedMutationCall({ args });
+        result += `\\n${confirmation}`;
       }
       if (call.function.name === "build_website") {
         const args = JSON.parse(call.function.arguments);
