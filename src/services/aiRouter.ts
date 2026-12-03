@@ -179,6 +179,7 @@ async function callGemini(
 /** Calls NVIDIA NIM chat completions as an independent provider. */
 export async function callNvidia(
   messages: ChatMessage[],
+  tools?: ToolDefinition[],
   onDelta?: (text: string) => void,
   turn?: ChatTurnOptions
 ): Promise<AIProviderResponse> {
@@ -216,6 +217,7 @@ export async function callNvidia(
         temperature: turn?.temperature ?? 0.7,
         max_tokens: turn?.maxOutputTokens ?? 120,
         stream: false,
+        ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
       }),
     });
 
@@ -232,7 +234,20 @@ export async function callNvidia(
     }
 
     const data = await response.json();
-    const content = data.choices?.[0]?.message?.content ?? "";
+    const message = data.choices?.[0]?.message ?? {};
+    const content = typeof message.content === "string" ? message.content : "";
+    const toolCalls = Array.isArray(message.tool_calls)
+      ? message.tool_calls.map((call: any) => ({
+          id: String(call.id || crypto.randomUUID()),
+          type: "function" as const,
+          function: {
+            name: String(call.function?.name || ""),
+            arguments: typeof call.function?.arguments === "string"
+              ? call.function.arguments
+              : JSON.stringify(call.function?.arguments ?? {}),
+          },
+        }))
+      : [];
 
     // If NVIDIA refuses the request, forward to local uncensored llama server
     if (isRefusalPhrase(content)) {
@@ -269,7 +284,7 @@ export async function callNvidia(
       onDelta(content);
     }
 
-    return { text: content, provider: "nvidia", model };
+    return { text: content, toolCalls, provider: "nvidia", model };
   }
 
   throw lastError || new Error("NVIDIA NIM request failed after model rotation");
@@ -434,40 +449,25 @@ export async function executeWithFailover(
     return callProviderByName(turn.provider, messages, tools, onDelta, turn);
   }
 
-  // Default path: Gemini first, then fall through other providers on quota exhaustion.
-  try {
-    return await callGemini(messages, tools, onDelta, turn);
-  } catch (err: any) {
-    if (isRetryableError(err) && !isGeminiQuotaError(err) && !isPermanentError(err)) {
-      for (const fallback of GEMINI_FALLBACK_MODELS) {
-        if (fallback === turn?.model) continue;
-        console.warn(
-          `[MAYA AI] Gemini ${turn?.model ?? "default"} unavailable; trying ${fallback}.`
-        );
-        try {
-          return await callGemini(messages, tools, onDelta, { ...turn, model: fallback });
-        } catch (fallbackErr: any) {
-          if (isGeminiQuotaError(fallbackErr)) break;
-        }
-      }
+  // NVIDIA is the primary default provider. Other configured providers are
+  // failover options; an explicitly requested provider always wins above.
+  const providerOrder: ProviderId[] = ["nvidia", "gemini", "grok", "openai"];
+  let lastError: unknown;
+
+  for (const provider of providerOrder) {
+    if (!isProviderConfigured(provider)) continue;
+    try {
+      return await callProviderByName(provider, messages, tools, onDelta, turn);
+    } catch (error: any) {
+      lastError = error;
+      if (isPermanentError(error) && !isGeminiQuotaError(error)) throw error;
+      console.warn(`[MAYA AI] ${provider} failed; trying the next configured provider.`, error);
     }
-
-    if (!isGeminiQuotaError(err)) throw err;
-
-    // Fall through to other configured providers (no recursive routing back to Gemini).
-    for (const provider of ["nvidia", "grok", "openai"] as ProviderId[]) {
-      if (provider === "gemini" || !isProviderConfigured(provider)) continue;
-      console.warn(`[MAYA AI] Gemini quota exhausted; falling back to ${provider}.`);
-      try {
-        return await callProviderByName(provider, messages, tools, onDelta, turn);
-      } catch (fallbackErr) {
-        // Try next provider; do not recurse back into Gemini.
-        continue;
-      }
-    }
-
-    throw err;
   }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("No configured provider could complete the request.");
 }
 
 /** Routes a request to a specific provider by name. No cross-provider routing. */
@@ -482,13 +482,13 @@ async function callProviderByName(
     case "gemini":
       return callGemini(messages, tools, onDelta, turn);
     case "nvidia":
-      return callNvidia(messages, onDelta, turn);
+      return callNvidia(messages, tools, onDelta, turn);
     case "grok":
       return callGrok(messages, onDelta, turn);
     case "openai":
       return callOpenAI(messages, onDelta, turn);
     case "local_llama":
-      return callNvidia(messages, onDelta, turn); // local_llama reuses the NVIDIA-shaped endpoint
+      throw new Error("Local Llama is not routed through the NVIDIA NIM endpoint.");
     default:
       throw new Error(`Unknown AI provider: ${provider}`);
   }
