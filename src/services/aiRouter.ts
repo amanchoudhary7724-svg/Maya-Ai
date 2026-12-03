@@ -460,7 +460,8 @@ export async function executeWithFailover(
       return await callProviderByName(provider, messages, tools, onDelta, turn);
     } catch (error: any) {
       lastError = error;
-      if (isPermanentError(error) && !isGeminiQuotaError(error)) throw error;
+      // A provider-specific auth, model, or endpoint failure must not prevent
+      // another independently configured provider from serving the request.
       console.warn(`[MAYA AI] ${provider} failed; trying the next configured provider.`, error);
     }
   }
