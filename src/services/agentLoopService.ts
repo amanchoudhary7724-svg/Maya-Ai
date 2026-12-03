@@ -185,15 +185,16 @@ If the goal is achieved or no more actions are needed, return action "FINISH".`;
       console.log(`[MayaAgent] Step ${stepCount}:`, step);
 
       if (step.action === "FINISH") {
-        // Verify via step history that at least one successful step occurred before declaring FINISH
-        const hadSuccess = stepHistory.some((s) => s.success);
-        if (!hadSuccess && stepCount <= 1) {
-          console.warn("[MayaAgent] Model returned FINISH without performing any steps. Continuing verification.");
-          stepHistory.push({ step: stepCount, action: "FINISH_PREMATURE", success: false });
+        // FINISH is accepted only after the immediately preceding action succeeded.
+        // An older successful action cannot validate a later failed action.
+        const lastStep = stepHistory[stepHistory.length - 1];
+        if (!lastStep?.success) {
+          console.warn("[MayaAgent] Model returned FINISH without a verified successful last action.");
+          stepHistory.push({ step: stepCount, action: "FINISH_UNVERIFIED", success: false });
           continue;
         }
 
-        console.log(`[MayaAgent] Goal "${goal}" achieved in ${stepCount} steps.`);
+        console.log(`[MayaAgent] Goal "${goal}" reported complete after a successful action in ${stepCount} steps.`);
         onProgress?.("Task complete!");
         return {
           success: true,
@@ -288,7 +289,9 @@ If the goal is achieved or no more actions are needed, return action "FINISH".`;
       const postCompact = compactScreenElements(postElements);
       const screenChanged = JSON.stringify(postCompact) !== JSON.stringify(compactElements);
 
-      const effectiveSuccess = actionSuccess || screenChanged;
+      // Screen changes can be incidental (animations, loading, keyboard); they
+      // provide context for replanning but do not prove the requested action worked.
+      const effectiveSuccess = actionSuccess;
 
       stepHistory.push({
         step: stepCount,
