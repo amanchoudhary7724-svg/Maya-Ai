@@ -207,7 +207,7 @@ export async function callNvidia(
       .filter((m) => m.role === "system")
       .map((m) => m.content)
       .filter(Boolean)
-      .join("\\n\\n");
+      .join("\n\n");
     const nvidiaMessages = [
       {
         role: "system",
@@ -215,7 +215,7 @@ export async function callNvidia(
           buildSystemInstruction(getCurrentMode()),
           callerSystemContext,
           MAYA_MASTER_OPERATING_RULES,
-        ].filter(Boolean).join("\\n\\n"),
+        ].filter(Boolean).join("\n\n"),
       },
       ...messages
         .filter((m) => m.role !== "system")
