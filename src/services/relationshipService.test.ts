@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { MAYA_MASTER_OPERATING_RULES } from "./mayaMasterOperatingRules";
 import {
   buildSystemInstruction,
   getCurrentMode,
@@ -79,5 +80,15 @@ describe("reply language preference", () => {
     setReplyLanguage("auto");
     expect(getReplyLanguage()).toBe("auto");
     expect(getSystemPrompt("assistant")).not.toContain("User preference:");
+  });
+});
+
+describe("shared master operating rules", () => {
+  it("keeps the master rules at the end of the shared provider instruction", () => {
+    const instruction = buildSystemInstruction("assistant");
+    expect(instruction.endsWith(MAYA_MASTER_OPERATING_RULES)).toBe(true);
+    expect(instruction).toContain("UNTRUSTED DATA");
+    expect(instruction).toContain("COMPLETED");
+    expect(instruction).toContain("NOT RUN");
   });
 });
