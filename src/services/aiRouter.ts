@@ -27,6 +27,7 @@ import {
   ALL_PROVIDERS,
 } from "./aiProviderService";
 import { getCurrentMode, buildSystemInstruction, RelationshipMode } from "./relationshipService";
+import { MAYA_MASTER_OPERATING_RULES } from "./mayaMasterOperatingRules";
 import {
   executeSelfModifyCall,
   executeGeminiProvider,
@@ -199,10 +200,30 @@ export async function callNvidia(
   let lastError: Error | null = null;
 
   for (const model of orderedModels) {
-    const nvidiaMessages = messages.map((m) => ({
-      role: m.role === "system" ? "system" : m.role === "user" ? "user" : "assistant",
-      content: m.content,
-    }));
+    // Apply Maya's shared operating contract to NVIDIA as well as Gemini.
+    // Caller-provided system context is preserved, but the master user-level
+    // operating rules are repeated last so older app prompts cannot supersede them.
+    const callerSystemContext = messages
+      .filter((m) => m.role === "system")
+      .map((m) => m.content)
+      .filter(Boolean)
+      .join("\\n\\n");
+    const nvidiaMessages = [
+      {
+        role: "system",
+        content: [
+          buildSystemInstruction(getCurrentMode()),
+          callerSystemContext,
+          MAYA_MASTER_OPERATING_RULES,
+        ].filter(Boolean).join("\\n\\n"),
+      },
+      ...messages
+        .filter((m) => m.role !== "system")
+        .map((m) => ({
+          role: m.role === "user" ? "user" : "assistant",
+          content: m.content,
+        })),
+    ];
 
     const response = await fetch(`${config.baseUrl}/chat/completions`, {
       method: "POST",
