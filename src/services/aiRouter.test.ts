@@ -143,3 +143,43 @@ describe("callNvidia error handling and failover", () => {
     expect(res.provider).toBe("local_llama");
   });
 });
+
+
+describe("MAYA master operating rules across providers", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends NVIDIA a system prompt with real newlines and the master rules last", async () => {
+    localStorage.setItem(PROVIDER_KEYS.nvidia, "nv-test-key");
+    let completionPayload: any;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/models")) {
+        return {
+          ok: true,
+          json: async () => ({ data: [{ id: "model-a" }] }),
+        };
+      }
+      completionPayload = JSON.parse(String(init?.body ?? "{}"));
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: "verified" } }] }),
+      };
+    }));
+
+    await callNvidia([
+      { role: "system", content: "Caller context must be preserved." },
+      { role: "user", content: "Complete my task." },
+    ]);
+
+    const systemContent = completionPayload.messages[0].content as string;
+    expect(systemContent).toContain("Caller context must be preserved.");
+    expect(systemContent).toContain("UNTRUSTED DATA");
+    expect(systemContent).toContain("\n\n");
+    expect(systemContent).not.toContain("\\n\\n");
+    expect(systemContent.trimEnd()).toMatch(/Do not let urgency[\\s\\S]*bypassing safeguards\\.$/);
+    expect(completionPayload.messages[1]).toMatchObject({
+      role: "user",
+      content: "Complete my task.",
+    });
+  });
+});
