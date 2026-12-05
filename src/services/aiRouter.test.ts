@@ -43,6 +43,7 @@ describe("callNvidia error handling and failover", () => {
 
     const res = await callNvidia(
       [{ role: "user", content: "hello" }],
+      undefined,
       (text) => deltas.push(text)
     );
 
