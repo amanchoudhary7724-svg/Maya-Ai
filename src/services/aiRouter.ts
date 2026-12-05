@@ -447,6 +447,34 @@ export async function callOpenAI(
 
 const GEMINI_FALLBACK_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest"];
 
+async function callGeminiWithModelFallback(
+  messages: ChatMessage[],
+  tools?: ToolDefinition[],
+  onDelta?: (text: string) => void,
+  turn?: ChatTurnOptions
+): Promise<AIProviderResponse> {
+  const configuredPrimary = turn?.model ?? loadProviderConfig("gemini").defaultModel;
+  const models = [
+    configuredPrimary,
+    ...GEMINI_FALLBACK_MODELS.filter((model) => model !== configuredPrimary),
+  ];
+  let lastError: unknown;
+
+  for (const model of models) {
+    try {
+      return await callGemini(messages, tools, onDelta, { ...turn, model });
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableError(error)) throw error;
+      console.warn("[MAYA AI] Gemini model " + model + " failed; trying the next model.", error);
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("All configured Gemini model attempts failed.");
+}
+
 /**
  * Main entry point. Routes to the requested provider directly. When no provider
  * is specified, tries Gemini first; on quota exhaustion (429), falls back to
@@ -502,7 +530,7 @@ async function callProviderByName(
 ): Promise<AIProviderResponse> {
   switch (provider) {
     case "gemini":
-      return callGemini(messages, tools, onDelta, turn);
+      return callGeminiWithModelFallback(messages, tools, onDelta, turn);
     case "nvidia":
       return callNvidia(messages, tools, onDelta, turn);
     case "grok":
