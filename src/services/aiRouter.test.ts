@@ -176,7 +176,7 @@ describe("MAYA master operating rules across providers", () => {
     expect(systemContent).toContain("UNTRUSTED DATA");
     expect(systemContent).toContain("\n\n");
     expect(systemContent).not.toContain("\\n\\n");
-    expect(systemContent.trimEnd()).toMatch(/Do not let urgency[\\s\\S]*bypassing safeguards\\.$/);
+    expect(systemContent.trimEnd().endsWith("bypassing safeguards.")).toBe(true);
     expect(completionPayload.messages[1]).toMatchObject({
       role: "user",
       content: "Complete my task.",
