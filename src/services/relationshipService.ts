@@ -1,5 +1,6 @@
 import { getFormattedMemoriesForPrompt } from "./memoryService";
 import { getMoodCue } from "./moodService";
+import { MAYA_MASTER_OPERATING_RULES } from "./mayaMasterOperatingRules";
 import {
   getSelfModificationConfig,
   buildPersonalityInstruction,
@@ -438,6 +439,7 @@ export function getSystemPrompt(mode: RelationshipMode): string {
   const replyLanguage = getReplyLanguage();
   const parts = [
     identityAndRole,
+    MAYA_MASTER_OPERATING_RULES,
     LANGUAGE_POLICY,
     replyLanguage === "auto" ? "" : REPLY_LANGUAGE_OVERRIDES[replyLanguage],
     REPLY_STYLE,
